@@ -362,7 +362,7 @@ function App() {
               style={{display: "none"}}
             />
             <button
-              onClick={() => document.querySelector('input[type="file"]')?.click()}
+              onClick={() => (document.querySelector('input[type="file"]') as HTMLInputElement)?.click()}
               style={{
                 padding: "10px 20px",
                 background: "#26334d",
