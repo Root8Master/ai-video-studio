@@ -93,3 +93,106 @@ class MediaTranscriptOut(BaseModel):
 class MediaAssetList(BaseModel):
     assets: List[MediaAssetOut]
     total: int
+
+
+# --- Creative Brief Schemas ---
+
+class CreativeBriefCreate(BaseModel):
+    project_id: int
+    brief_json: str = Field(default="{}")
+    status: str = Field(default="draft")
+
+
+class CreativeBriefOut(BaseModel):
+    id: int
+    project_id: int
+    brief_json: str
+    status: str
+    created_at: str
+    updated_at: str
+
+
+# --- Media Analysis Schemas ---
+
+class MediaAnalysisCreate(BaseModel):
+    project_id: int
+    asset_id: int | None = None
+    analysis_type: str
+
+
+class MediaAnalysisOut(BaseModel):
+    id: int
+    project_id: int
+    asset_id: int | None
+    analysis_type: str
+    analysis_json: str
+    status: str
+    error_message: str | None
+    created_at: str
+    updated_at: str
+
+
+# --- Creative Concept Schemas ---
+
+class CreativeConceptCreate(BaseModel):
+    project_id: int
+    concept_json: str
+    version: int = Field(default=1)
+    selected: bool = Field(default=False)
+
+
+class CreativeConceptOut(BaseModel):
+    id: int
+    project_id: int
+    concept_json: str
+    version: int
+    selected: bool
+    created_at: str
+
+
+# --- Storyboard Schemas ---
+
+class StoryboardCreate(BaseModel):
+    project_id: int
+    storyboard_json: str = Field(default="{}")
+    concept_id: int | None = None
+    version: int = Field(default=1)
+    status: str = Field(default="draft")
+    total_duration: float | None = None
+    change_summary: str | None = None
+
+
+class StoryboardOut(BaseModel):
+    id: int
+    project_id: int
+    concept_id: int | None
+    version: int
+    storyboard_json: str
+    status: str
+    total_duration: float | None
+    created_at: str
+    updated_at: str
+
+
+class StoryboardSceneCreate(BaseModel):
+    storyboard_id: int
+    scene_order: int
+    scene_json: str
+
+
+class StoryboardSceneOut(BaseModel):
+    id: int
+    storyboard_id: int
+    scene_order: int
+    scene_json: str
+    created_at: str
+    updated_at: str
+
+
+class StoryboardRevisionOut(BaseModel):
+    id: int
+    storyboard_id: int
+    revision_number: int
+    revision_json: str
+    change_summary: str | None
+    created_at: str

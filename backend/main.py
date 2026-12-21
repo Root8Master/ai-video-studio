@@ -1,9 +1,10 @@
 import os
 import hashlib
+import json
 import shutil
 import uuid
 from pathlib import Path
-from typing import List
+from typing import Any, List
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query
 from fastapi.responses import FileResponse
 from backend.db import (
@@ -22,6 +23,26 @@ from backend.db import (
     list_media_scenes,
     create_media_transcript,
     list_media_transcripts,
+    create_creative_brief,
+    get_creative_brief,
+    update_creative_brief,
+    create_media_analysis,
+    get_media_analysis,
+    update_media_analysis,
+    list_media_analyses,
+    create_creative_concept,
+    get_creative_concept,
+    list_creative_concepts,
+    select_creative_concept,
+    create_storyboard,
+    get_storyboard,
+    list_storyboards,
+    update_storyboard,
+    create_storyboard_scene,
+    list_storyboard_scenes,
+    update_storyboard_scene,
+    create_storyboard_revision,
+    list_storyboard_revisions,
 )
 from worker.tasks import (
     extract_metadata,
@@ -42,7 +63,24 @@ from backend.schemas import (
     MediaSceneOut,
     MediaTranscriptOut,
     MediaAssetList,
+    CreativeBriefCreate,
+    CreativeBriefOut,
+    MediaAnalysisCreate,
+    MediaAnalysisOut,
+    CreativeConceptCreate,
+    CreativeConceptOut,
+    StoryboardCreate,
+    StoryboardOut,
+    StoryboardSceneCreate,
+    StoryboardSceneOut,
+    StoryboardRevisionOut,
 )
+from backend.ai_director.provider_router import ProviderRouter
+from backend.ai_director.media_analyzer import analyze_project_media
+from backend.ai_director.brief_analyzer import analyze_brief
+from backend.ai_director.concept_generator import generate_concepts
+from backend.ai_director.storyboard_generator import generate_storyboard, persist_storyboard
+from backend.ai_director.quality_controller import validate_storyboard
 import magic
 
 APP_VERSION = "0.2.0"
@@ -386,3 +424,443 @@ def serve_audio(asset_id: int):
     if not audio_path.exists():
         raise HTTPException(status_code=404, detail="Audio not extracted yet")
     return FileResponse(path=str(audio_path), filename=f"{asset['filename']}.mp3")
+
+
+# =========================================================================
+# Creative Brief APIs (Phase 3A)
+# =========================================================================
+
+
+@app.post("/api/v1/projects/{project_id}/brief", response_model=CreativeBriefOut, status_code=201)
+def create_brief(project_id: int, body: CreativeBriefCreate):
+    """Create or replace a creative brief for a project."""
+    # Verify project exists
+    project = get_project(project_id) if False else None
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    existing = get_creative_brief(project_id)
+    if existing:
+        update_creative_brief(project_id, body.brief_json, body.status)
+        brief = get_creative_brief(project_id)
+        return brief
+
+    brief_id = create_creative_brief(
+        project_id=project_id,
+        brief_json=body.brief_json,
+        status=body.status,
+    )
+    brief = get_creative_brief(project_id)
+    return brief
+
+
+@app.get("/api/v1/projects/{project_id}/brief", response_model=CreativeBriefOut)
+def get_brief(project_id: int):
+    """Get the creative brief for a project."""
+    brief = get_creative_brief(project_id)
+    if not brief:
+        raise HTTPException(status_code=404, detail="Brief not found for project")
+    return brief
+
+
+@app.put("/api/v1/projects/{project_id}/brief", response_model=CreativeBriefOut)
+def update_brief(project_id: int, body: CreativeBriefCreate):
+    """Update the creative brief for a project."""
+    brief = get_creative_brief(project_id)
+    if not brief:
+        raise HTTPException(status_code=404, detail="Brief not found for project")
+    update_creative_brief(project_id, body.brief_json, body.status)
+    return get_creative_brief(project_id)
+
+
+# =========================================================================
+# Media Intelligence APIs (Phase 3B)
+# =========================================================================
+
+_router = ProviderRouter()
+
+
+@app.post("/api/v1/projects/{project_id}/analyze", response_model=List[MediaAnalysisOut])
+def analyze_project(project_id: int):
+    """Analyze all media assets in a project (Phase 3B).
+
+    Reuses existing Phase 2 metadata, scenes, transcripts. Runs optional
+    visual analysis on sampled frames. Does not reprocess unnecessarily.
+    """
+    # Verify project exists
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    results = analyze_project_media(project_id, _router, force=True)
+
+    out = []
+    for r in results:
+        asset_id = r.get("asset_id")
+        # Find or create the analysis record
+        analyses = list_media_analyses(project_id)
+        existing = None
+        for a in analyses:
+            if a["asset_id"] == asset_id and a["analysis_type"] == "full":
+                existing = a
+                break
+        status = "completed" if not r.get("missing_analysis") else "partial"
+        if existing:
+            update_media_analysis(
+                existing["id"],
+                analysis_json=json.dumps(r),
+                status=status,
+            )
+            existing["analysis_json"] = json.dumps(r)
+            existing["status"] = status
+            out.append(MediaAnalysisOut(**existing))
+        else:
+            aid = create_media_analysis(project_id, "full", asset_id)
+            update_media_analysis(
+                aid,
+                analysis_json=json.dumps(r),
+                status=status,
+            )
+            rec = get_media_analysis(aid)
+            out.append(MediaAnalysisOut(**rec))
+
+    return out
+
+
+@app.get("/api/v1/projects/{project_id}/analysis", response_model=List[MediaAnalysisOut])
+def get_project_analysis(project_id: int):
+    """Get all media analyses for a project."""
+    analyses = list_media_analyses(project_id)
+    return [MediaAnalysisOut(**a) for a in analyses]
+
+
+@app.get("/api/v1/media/{asset_id}/analysis", response_model=List[MediaAnalysisOut])
+def get_asset_analysis(asset_id: int):
+    """Get all analyses for a specific asset."""
+    asset = get_media_asset(asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Asset not found")
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM media_analyses WHERE asset_id = ? ORDER BY created_at DESC",
+            (asset_id,),
+        ).fetchall()
+    return [MediaAnalysisOut(**dict(r)) for r in rows]
+
+
+# =========================================================================
+# Creative Concept APIs (Phase 3C)
+# =========================================================================
+
+
+@app.post("/api/v1/projects/{project_id}/brief/analyze")
+def analyze_brief_endpoint(project_id: int):
+    """Analyze the creative brief for a project (Phase 3C).
+
+    Extracts structured intention and constraints from the brief JSON.
+    """
+    brief = get_creative_brief(project_id)
+    if not brief:
+        raise HTTPException(status_code=404, detail="Brief not found for project")
+
+    result = analyze_brief(brief["brief_json"], _router)
+    return result
+
+
+@app.post("/api/v1/projects/{project_id}/concepts/generate", response_model=List[CreativeConceptOut])
+def generate_concepts_endpoint(project_id: int):
+    """Generate up to three creative concepts for a project (Phase 3C).
+
+    Requires a creative brief and media analysis to exist first.
+    """
+    # Verify project exists
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    # Get brief analysis
+    brief = get_creative_brief(project_id)
+    if not brief:
+        raise HTTPException(status_code=400, detail="No creative brief found. Create a brief first.")
+
+    brief_analysis = analyze_brief(brief["brief_json"], _router)
+
+    # Get media inventory (all analyses for this project)
+    analyses = list_media_analyses(project_id)
+    media_inventory = []
+    for a in analyses:
+        try:
+            aj = json.loads(a["analysis_json"])
+            media_inventory.append(aj)
+        except Exception:
+            media_inventory.append({"asset_id": a["asset_id"], "error": "unreadable"})
+
+    # Generate concepts
+    concepts = generate_concepts(project_id, brief_analysis, media_inventory, _router)
+
+    # Persist concepts (clear existing ones for this project first)
+    with connect() as conn:
+        conn.execute("DELETE FROM creative_concepts WHERE project_id = ?", (project_id,))
+        conn.commit()
+
+    out = []
+    for c in concepts:
+        cid = create_creative_concept(
+            project_id=project_id,
+            concept_json=json.dumps(c),
+            version=c.get("version", 1),
+            selected=False,
+        )
+        rec = get_creative_concept(cid)
+        out.append(CreativeConceptOut(**rec))
+
+    return out
+
+
+@app.get("/api/v1/projects/{project_id}/concepts", response_model=List[CreativeConceptOut])
+def list_concepts(project_id: int):
+    """List all creative concepts for a project."""
+    concepts = list_creative_concepts(project_id)
+    return [CreativeConceptOut(**c) for c in concepts]
+
+
+@app.get("/api/v1/concepts/{concept_id}", response_model=CreativeConceptOut)
+def get_concept(concept_id: int):
+    """Get a specific creative concept."""
+    concept = get_creative_concept(concept_id)
+    if not concept:
+        raise HTTPException(status_code=404, detail="Concept not found")
+    return CreativeConceptOut(**concept)
+
+
+@app.post("/api/v1/concepts/{concept_id}/select", response_model=CreativeConceptOut)
+def select_concept(concept_id: int):
+    """Select a creative concept for development."""
+    success = select_creative_concept(concept_id)
+    if not success:
+        raise HTTPException(status_code=404, detail="Concept not found")
+    concept = get_creative_concept(concept_id)
+    return CreativeConceptOut(**concept)
+
+
+# =========================================================================
+# Storyboard APIs (Phase 3D)
+# =========================================================================
+
+
+@app.post("/api/v1/projects/{project_id}/storyboards/generate", response_model=StoryboardOut)
+def generate_storyboard_endpoint(project_id: int):
+    """Generate a storyboard for a project (Phase 3D).
+
+    Requires a selected concept. Uses actual timestamps from available
+    footage. Never invents source timestamps.
+    """
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    # Get selected concept
+    concepts = list_creative_concepts(project_id)
+    selected = None
+    for c in concepts:
+        if c.get("selected"):
+            selected = c
+            break
+    if not selected:
+        raise HTTPException(status_code=400, detail="No selected concept. Select a concept first.")
+
+    concept_json = _safe_json_loads(selected["concept_json"], {})
+
+    # Get brief analysis
+    brief = get_creative_brief(project_id)
+    brief_analysis = analyze_brief(brief["brief_json"], _router) if brief else {}
+    concept_json["_brief_duration"] = brief_analysis.get("duration_seconds", 30)
+
+    # Get media inventory
+    analyses = list_media_analyses(project_id)
+    media_inventory = []
+    for a in analyses:
+        try:
+            aj = json.loads(a["analysis_json"])
+            media_inventory.append(aj)
+        except Exception:
+            media_inventory.append({"asset_id": a["asset_id"], "error": "unreadable"})
+
+    # Generate storyboard
+    storyboard = generate_storyboard(project_id, concept_json, media_inventory, _router)
+
+    # Persist
+    result = persist_storyboard(project_id, storyboard, concept_id=selected["id"])
+
+    rec = result["storyboard"]
+    return StoryboardOut(**rec)
+
+
+@app.get("/api/v1/projects/{project_id}/storyboards", response_model=List[StoryboardOut])
+def list_storyboards_endpoint(project_id: int):
+    """List all storyboards for a project."""
+    storyboards = list_storyboards(project_id)
+    return [StoryboardOut(**s) for s in storyboards]
+
+
+@app.get("/api/v1/storyboards/{storyboard_id}", response_model=StoryboardOut)
+def get_storyboard_endpoint(storyboard_id: int):
+    """Get a specific storyboard."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+    return StoryboardOut(**sb)
+
+
+@app.put("/api/v1/storyboards/{storyboard_id}", response_model=StoryboardOut)
+def update_storyboard_endpoint(storyboard_id: int, body: StoryboardCreate, change_summary: str | None = None):
+    """Update a storyboard (edit scenes, duration, etc.)."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+
+    # Create a revision record before updating
+    current_version = sb["version"]
+    revisions = list_storyboard_revisions(storyboard_id)
+    next_revision = len(revisions) + 1
+    create_storyboard_revision(
+        storyboard_id=storyboard_id,
+        revision_number=next_revision,
+        revision_json=sb["storyboard_json"],
+        change_summary=change_summary or f"Update to version {current_version + 1}",
+    )
+
+    new_version = current_version + 1
+    update_storyboard(
+        storyboard_id,
+        storyboard_json=body.storyboard_json,
+        status=body.status,
+        total_duration=body.total_duration,
+        version=new_version,
+    )
+    return StoryboardOut(**get_storyboard(storyboard_id))
+
+
+@app.get("/api/v1/storyboards/{storyboard_id}/revisions", response_model=List[StoryboardRevisionOut])
+def list_storyboard_revisions_endpoint(storyboard_id: int):
+    """List all revisions for a storyboard."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+    revisions = list_storyboard_revisions(storyboard_id)
+    return [StoryboardRevisionOut(**r) for r in revisions]
+
+
+@app.post("/api/v1/storyboards/{storyboard_id}/validate")
+def validate_storyboard_endpoint(storyboard_id: int):
+    """Validate a storyboard (Phase 3D quality control)."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+
+    storyboard_json = _safe_json_loads(sb["storyboard_json"], {})
+
+    # Get brief for validation context
+    brief = get_creative_brief(sb["project_id"])
+    brief_analysis = analyze_brief(brief["brief_json"], _router) if brief else {}
+
+    report = validate_storyboard(storyboard_json, brief_analysis)
+
+    # Update storyboard status based on validation
+    if report["overall"] == "fail":
+        update_storyboard(storyboard_id, status="needs_revision")
+
+    return report
+
+
+@app.post("/api/v1/storyboards/{storyboard_id}/approve")
+def approve_storyboard_endpoint(storyboard_id: int):
+    """Approve a storyboard for Phase 4 handoff."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+
+    # Validate before approving
+    storyboard_json = _safe_json_loads(sb["storyboard_json"], {})
+    brief = get_creative_brief(sb["project_id"])
+    brief_analysis = analyze_brief(brief["brief_json"], _router) if brief else {}
+    report = validate_storyboard(storyboard_json, brief_analysis)
+
+    if report["overall"] == "fail":
+        raise HTTPException(
+            status_code=400,
+            detail="Storyboard has validation failures. Fix issues before approval.",
+        )
+
+    update_storyboard(storyboard_id, status="approved")
+    return {"storyboard_id": storyboard_id, "status": "approved", "validation": report}
+
+
+@app.post("/api/v1/storyboards/{storyboard_id}/export")
+def export_storyboard_endpoint(storyboard_id: int):
+    """Export a storyboard using the Phase 4 handoff schema."""
+    sb = get_storyboard(storyboard_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard not found")
+
+    if sb["status"] != "approved":
+        raise HTTPException(
+            status_code=400,
+            detail="Storyboard must be approved before export",
+        )
+
+    storyboard_json = _safe_json_loads(sb["storyboard_json"], {})
+    scenes = list_storyboard_scenes(storyboard_id)
+
+    # Build Phase 4 handoff schema
+    handoff = {
+        "version": "1.0",
+        "project_id": sb["project_id"],
+        "storyboard_id": sb["id"],
+        "storyboard_version": sb["version"],
+        "platform": storyboard_json.get("concept", {}).get("platform", "Custom"),
+        "target_duration_seconds": storyboard_json.get("target_duration_seconds", 0),
+        "total_duration_seconds": storyboard_json.get("total_duration_seconds", 0),
+        "selected_concept": storyboard_json.get("concept", {}),
+        "approval_status": sb["status"],
+        "scenes": [],
+        "missing_footage": storyboard_json.get("missing_footage_summary", []),
+        "timing_validation": storyboard_json.get("timing_validation", {}),
+    }
+
+    for scene_row in scenes:
+        scene = _safe_json_loads(scene_row["scene_json"], {})
+        handoff["scenes"].append({
+            "scene_order": scene_row["scene_order"],
+            "title": scene.get("title", ""),
+            "narrative_purpose": scene.get("narrative_purpose", ""),
+            "timeline_start_seconds": scene.get("timeline_start_seconds"),
+            "timeline_end_seconds": scene.get("timeline_end_seconds"),
+            "planned_duration_seconds": scene.get("planned_duration_seconds"),
+            "source_asset_id": scene.get("source_asset_id"),
+            "source_footage_start_seconds": scene.get("source_footage_start_seconds"),
+            "source_footage_end_seconds": scene.get("source_footage_end_seconds"),
+            "visual_description": scene.get("visual_description", ""),
+            "shot_type": scene.get("shot_type", ""),
+            "camera_movement": scene.get("camera_movement", ""),
+            "transition": scene.get("transition", ""),
+            "on_screen_text": scene.get("on_screen_text"),
+            "narration": scene.get("narration"),
+            "audio_direction": scene.get("audio_direction", ""),
+            "asset_requirement_status": scene.get("asset_requirement_status", ""),
+            "evidence_references": scene.get("evidence_references", []),
+        })
+
+    return handoff
+
+
+def _safe_json_loads(text: str, default: Any = None) -> Any:
+    try:
+        return json.loads(text)
+    except Exception:
+        return default
