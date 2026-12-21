@@ -1,0 +1,117 @@
+# Phase 3 API Test Results
+
+**Date:** 2026-12-21 09:22:28 UTC
+**Commit:** 9b10a037d948a0f09099de848fa64f3596e7ab03
+**Existing test suite:** NONE FOUND (no test files in repository)
+
+## Phase 1/2 Regression Tests
+
+### Health & System
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| GET | `/health` | 200 | `{"status": str, "version": str}` | `{"status":"ok","version":"0.2.0"}` |
+| GET | `/api/v1/system` | 200 | `{"app":str,"version":str,"database":str,"media_root":str,"media_root_exists":bool}` | `{"app":"ai-video-studio","version":"0.2.0","database":"sqlite","media_root":"/app/data/media","media_root_exists":true}` |
+
+### Projects
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| GET | `/api/v1/projects` | 200 | `[{id:int,name:str,description:str,status:str,created_at:str}]` | 3 projects returned (Test Project, Validation Test Project, Second Project) |
+| POST | `/api/v1/projects` | 201 | `{id:int,name:str,description:str,status:str,created_at:str}` | Created "Phase 3 Test" project (id=4) — pre-existing test data |
+| GET | `/api/v1/projects/{id}` | 200 | Project object | ID 1: Test Project |
+| GET | `/api/v1/projects/{id}` | 404 | `{"detail": str}` | ID 99999: "Project not found" |
+
+### Media Assets
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| GET | `/api/v1/media` | 200 | `{"assets":[{...}],"total":int}` | 4 assets: test_video.mp4 (id=1), test_audio.mp3 (id=2), test_audio_video.mp4 (id=3), frontend_test_video.mp4 (id=4) |
+| GET | `/api/v1/media/{id}` | 200 | Full MediaAssetOut | ID 1: duration=5.0s, 320x240, h264, processed |
+| GET | `/api/v1/media/{id}` | 404 | `{"detail": str}` | ID 99999: "Asset not found" |
+| GET | `/api/v1/media/{id}/file` | 200 | FileResponse | ID 1: 200 OK |
+| GET | `/api/v1/media/{id}/thumbnail` | 200 | FileResponse | ID 1: 200 OK |
+| GET | `/api/v1/media/{id}/proxy` | 200 | FileResponse | ID 1: 200 OK |
+| GET | `/api/v1/media/{id}/audio` | 404 | `{"detail": str}` | ID 1: "Audio not extracted yet" (expected — asset 1 has no audio codec) |
+| GET | `/api/v1/media/{id}/audio` | 200 | FileResponse | ID 4: 200 OK (has audio_codec=aac) |
+| POST | `/api/v1/media/upload` | 400 | `{"detail": str}` | Invalid file (/etc/hostname): "File extension '' is not allowed" |
+| POST | `/api/v1/media/upload` | 201 | `[{asset_id,filename,sha256,size_bytes,message}]` | Duplicate upload: "File already exists (duplicate SHA-256)" |
+
+### Processing Jobs
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| POST | `/api/v1/media/{id}/process` | 201 | MediaProcessingJobOut | Creates job, dispatches Celery task |
+| GET | `/api/v1/media/{id}/processing` | 200 | `[MediaProcessingJobOut,...]` | Verified job transitions queued→completed |
+
+## Phase 3 Tests
+
+### Creative Brief
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| POST | `/api/v1/projects/{id}/brief` | 201 | CreativeBriefOut | Created brief id=2 for project 4 |
+| GET | `/api/v1/projects/{id}/brief` | 200 | CreativeBriefOut | Brief for project 1: status=draft |
+| GET | `/api/v1/projects/{id}/brief` | 404 | `{"detail": str}` | Project 2 (no brief): "Brief not found for project" |
+| PUT | `/api/v1/projects/{id}/brief` | 200 | CreativeBriefOut | Updated brief status: draft→review |
+| POST | `/api/v1/projects/{id}/brief/analyze` | 200 | Brief analysis dict | intention, platform, duration_seconds, visual_style, narration, provider=mock, is_mock=true |
+
+### Media Intelligence
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| POST | `/api/v1/projects/{id}/analyze` | 200 | `[MediaAnalysisOut,...]` | 4 assets analyzed for project 1; status=partial (missing scene_detection, transcription) |
+| GET | `/api/v1/projects/{id}/analysis` | 200 | `[MediaAnalysisOut,...]` | Returns cached analyses |
+| GET | `/api/v1/media/{id}/analysis` | 200 | `[MediaAnalysisOut,...]` | Asset-level analyses |
+
+### Creative Concepts
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| POST | `/api/v1/projects/{id}/concepts/generate` | 200 | `[CreativeConceptOut,...]` | 3 concepts generated |
+| GET | `/api/v1/projects/{id}/concepts` | 200 | `[CreativeConceptOut,...]` | Lists concepts with selected flag |
+| GET | `/api/v1/concepts/{id}` | 200 | CreativeConceptOut | Concept detail |
+| GET | `/api/v1/concepts/{id}` | 404 | `{"detail": str}` | ID 99999: "Concept not found" |
+| POST | `/api/v1/concepts/{id}/select` | 200 | CreativeConceptOut | Sets selected=1 exclusively |
+
+### Storyboards
+
+| Method | Path | Status | Response Shape | Sample |
+|--------|------|--------|----------------|--------|
+| POST | `/api/v1/projects/{id}/storyboards/generate` | 201 | StoryboardOut | Generates storyboard with scenes |
+| GET | `/api/v1/projects/{id}/storyboards` | 200 | `[StoryboardOut,...]` | Lists storyboards |
+| GET | `/api/v1/storyboards/{id}` | 200 | StoryboardOut | Storyboard detail |
+| GET | `/api/v1/storyboards/{id}` | 404 | `{"detail": str}` | ID 99999: "Storyboard not found" |
+| PUT | `/api/v1/storyboards/{id}` | 200 | StoryboardOut | Updates storyboard + creates revision |
+| POST | `/api/v1/storyboards/{id}/validate` | 200 | Validation report | overall=review, findings with actionable flags |
+| POST | `/api/v1/storyboards/{id}/approve` | 200 | `{storyboard_id,status,validation}` | Approves if overall != "fail" |
+| POST | `/api/v1/storyboards/{id}/approve` | 400 | `{"detail": str}` | Rejects if overall == "fail" |
+| POST | `/api/v1/storyboards/{id}/export` | 200 | Phase 4 handoff JSON v1.0 | version, project_id, storyboard_id, scenes, missing_footage, timing_validation |
+| POST | `/api/v1/storyboards/{id}/export` | 400 | `{"detail": str}` | Rejects if status != "approved" |
+| GET | `/api/v1/storyboards/{id}/revisions` | 200 | `[StoryboardRevisionOut,...]` | Revision history |
+
+### Invalid Payloads / Boundary Conditions
+
+| Test | Status | Evidence |
+|------|--------|----------|
+| Missing project (99999) brief | 404 | "Project not found" |
+| Missing concept (99999) | 404 | "Concept not found" |
+| Missing storyboard (99999) | 404 | "Storyboard not found" |
+| Invalid upload file | 400 | Descriptive error message |
+| Export unapproved storyboard | 400 | "Storyboard must be approved before export" |
+| Generate storyboard without selected concept | 400 | "No selected concept. Select a concept first." |
+
+### Provider Misconfiguration
+
+| Test | Status | Evidence |
+|------|--------|----------|
+| AI_API_KEY not set | Mock mode | ProviderRouter.use_mock=True, is_mock=True |
+| Real LLM provider call | ProviderError | "Real LLM provider 'unknown' not yet implemented" |
+| Real vision provider call | ProviderError | "Real vision provider 'unknown' not yet implemented" |
+
+## Summary
+
+- **Phase 1/2 regression:** All endpoints return expected status codes and response shapes. Download endpoints work (file/thumbnail/proxy=200, audio=200 when available, 404 when not). Duplicate detection works. Invalid uploads rejected.
+- **Phase 3:** All 17 endpoints functional. Brief CRUD, analysis, concepts, storyboards, validation, approval, export all work.
+- **Error handling:** Proper 404s for missing resources, 400s for invalid payloads/business rule violations.
+- **Provider:** Mock mode confirmed (no AI_API_KEY). Real providers are placeholders raising ProviderError.

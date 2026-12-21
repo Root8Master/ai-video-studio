@@ -1,0 +1,27 @@
+{
+    "intention": "Create a video based on available media.",
+    "subject": "",
+    "audience": "",
+    "message": "",
+    "narrative_objective": "",
+    "emotional_journey": "",
+    "platform": "YouTube",
+    "duration_seconds": 30,
+    "visual_style": "documentary",
+    "narration": "AI-generated",
+    "language": "en",
+    "required_elements": [
+        "scenic shots"
+    ],
+    "elements_to_avoid": [
+        "fast cuts"
+    ],
+    "required_text": "",
+    "brand_guidelines": "",
+    "music_preferences": "",
+    "visual_restrictions": "",
+    "reference_descriptions": "",
+    "provider": "mock",
+    "model": "mock-llm",
+    "is_mock": true
+}

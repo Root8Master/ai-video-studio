@@ -1,0 +1,102 @@
+{
+    "version": "1.0",
+    "project_id": 5,
+    "storyboard_id": 3,
+    "storyboard_version": 1,
+    "platform": "Custom",
+    "target_duration_seconds": 30,
+    "total_duration_seconds": 30.0,
+    "selected_concept": {
+        "title": "Cinematic Journey",
+        "premise": "A visual narrative built entirely from available footage.",
+        "narrative_structure": "beginning_journey_ending"
+    },
+    "approval_status": "approved",
+    "scenes": [
+        {
+            "scene_order": 1,
+            "title": "Beginning",
+            "narrative_purpose": "Set the scene",
+            "timeline_start_seconds": 0.0,
+            "timeline_end_seconds": 10.0,
+            "planned_duration_seconds": 10.0,
+            "source_asset_id": null,
+            "source_footage_start_seconds": null,
+            "source_footage_end_seconds": null,
+            "visual_description": "New footage needed for beginning",
+            "shot_type": "wide",
+            "camera_movement": "static",
+            "transition": "cut",
+            "on_screen_text": null,
+            "narration": null,
+            "audio_direction": "ambient",
+            "asset_requirement_status": "requires_new_footage",
+            "evidence_references": []
+        },
+        {
+            "scene_order": 2,
+            "title": "Journey",
+            "narrative_purpose": "Follow the progression",
+            "timeline_start_seconds": 10.0,
+            "timeline_end_seconds": 20.0,
+            "planned_duration_seconds": 10.0,
+            "source_asset_id": null,
+            "source_footage_start_seconds": null,
+            "source_footage_end_seconds": null,
+            "visual_description": "New footage needed for journey",
+            "shot_type": "medium",
+            "camera_movement": "tracking",
+            "transition": "fade",
+            "on_screen_text": null,
+            "narration": null,
+            "audio_direction": "ambient",
+            "asset_requirement_status": "requires_new_footage",
+            "evidence_references": []
+        },
+        {
+            "scene_order": 3,
+            "title": "Ending",
+            "narrative_purpose": "Resolve the story",
+            "timeline_start_seconds": 20.0,
+            "timeline_end_seconds": 30.0,
+            "planned_duration_seconds": 10.0,
+            "source_asset_id": null,
+            "source_footage_start_seconds": null,
+            "source_footage_end_seconds": null,
+            "visual_description": "New footage needed for ending",
+            "shot_type": "close-up",
+            "camera_movement": "static",
+            "transition": "fade",
+            "on_screen_text": null,
+            "narration": null,
+            "audio_direction": "ambient",
+            "asset_requirement_status": "requires_new_footage",
+            "evidence_references": []
+        }
+    ],
+    "missing_footage": [
+        {
+            "scene_order": 1,
+            "title": "Beginning",
+            "reason": "No matching footage available"
+        },
+        {
+            "scene_order": 2,
+            "title": "Journey",
+            "reason": "No matching footage available"
+        },
+        {
+            "scene_order": 3,
+            "title": "Ending",
+            "reason": "No matching footage available"
+        }
+    ],
+    "timing_validation": {
+        "valid": true,
+        "errors": [],
+        "warnings": [],
+        "total_duration_seconds": 30.0,
+        "requested_duration_seconds": 30,
+        "duration_difference_seconds": 0.0
+    }
+}

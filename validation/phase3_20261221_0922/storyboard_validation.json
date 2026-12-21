@@ -1,0 +1,91 @@
+{
+    "overall": "review",
+    "findings": [
+        {
+            "category": "intent_alignment",
+            "status": "pass",
+            "finding": "Storyboard narrative premise present for brief: 'Create a video based on available media....'",
+            "actionable": false
+        },
+        {
+            "category": "media_grounding",
+            "status": "review",
+            "finding": "0/3 scenes have available source footage",
+            "actionable": true
+        },
+        {
+            "category": "narrative_coherence",
+            "status": "pass",
+            "finding": "Structure 'beginning_journey_ending' with 3 scenes: Beginning, Journey, Ending",
+            "actionable": false
+        },
+        {
+            "category": "timing_validity",
+            "status": "pass",
+            "finding": "Total: 30.0s, requested: 30s",
+            "actionable": false
+        },
+        {
+            "category": "evidence_coverage",
+            "status": "pass",
+            "finding": "0/0 available scenes have evidence references",
+            "actionable": false
+        },
+        {
+            "category": "unsupported_assumptions",
+            "status": "review",
+            "finding": "3 scenes have uncertainty flags",
+            "actionable": true
+        },
+        {
+            "category": "unsupported_assumptions",
+            "status": "warning",
+            "finding": "Scene 1 (Beginning): No matching footage available",
+            "actionable": true
+        },
+        {
+            "category": "unsupported_assumptions",
+            "status": "warning",
+            "finding": "Scene 2 (Journey): No matching footage available",
+            "actionable": true
+        },
+        {
+            "category": "unsupported_assumptions",
+            "status": "warning",
+            "finding": "Scene 3 (Ending): No matching footage available",
+            "actionable": true
+        },
+        {
+            "category": "missing_footage",
+            "status": "review",
+            "finding": "3 scenes require new footage",
+            "actionable": true
+        },
+        {
+            "category": "missing_footage",
+            "status": "info",
+            "finding": "Scene 1 (Beginning): No matching footage available",
+            "actionable": true
+        },
+        {
+            "category": "missing_footage",
+            "status": "info",
+            "finding": "Scene 2 (Journey): No matching footage available",
+            "actionable": true
+        },
+        {
+            "category": "missing_footage",
+            "status": "info",
+            "finding": "Scene 3 (Ending): No matching footage available",
+            "actionable": true
+        }
+    ],
+    "summary": {
+        "total_scenes": 3,
+        "available_scenes": 0,
+        "missing_scenes": 3,
+        "timing_valid": true,
+        "total_duration": 30.0,
+        "requested_duration": 30
+    }
+}
