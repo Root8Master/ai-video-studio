@@ -446,3 +446,320 @@ def transcribe(asset_id: int, job_id: int | None = None):
                 },
             )
         raise
+
+
+# =========================================================================
+# Render Jobs (Phase 2)
+# =========================================================================
+
+
+def _is_safe_output_filename(filename: str) -> bool:
+    """Validate output_filename against path traversal.
+
+    Rejects absolute paths, '..' components, and any path separators.
+    Only a bare filename is allowed.
+    """
+    if not filename:
+        return False
+    if filename != os.path.basename(filename):
+        return False
+    if "/" in filename or "\\" in filename:
+        return False
+    if filename in (".", ".."):
+        return False
+    return True
+
+
+@celery.task(name="studio.render.render_video")
+def render_video(render_id: int):
+    """Render a video using Remotion + Chromium.
+
+    Runs the Remotion CLI to render a composition to MP4, then validates
+    the output with ffprobe and updates the render record.
+    """
+    from backend.db import (
+        get_render,
+        update_render,
+        connect,
+    )
+    import json
+    import subprocess
+    import os
+    from pathlib import Path
+
+    RENDERER_DIR = Path(os.getenv("RENDERER_DIR", "/app/renderer"))
+    RENDERS_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/data/media")) / "renders"
+
+    try:
+        render = get_render(render_id)
+        if not render:
+            raise RuntimeError(f"Render {render_id} not found")
+
+        output_filename = render["output_filename"]
+        if not _is_safe_output_filename(output_filename):
+            raise RuntimeError(
+                f"Unsafe output filename: {output_filename!r}. "
+                "Only a bare filename is allowed."
+            )
+
+        RENDERS_ROOT.mkdir(parents=True, exist_ok=True)
+
+        output_path = RENDERS_ROOT / output_filename
+
+        # Build the Remotion render command
+        entry_point = RENDERER_DIR / "src" / "index.ts"
+        if not entry_point.exists():
+            raise RuntimeError(f"Remotion entry point not found: {entry_point}")
+
+        cmd = [
+            "npx",
+            "remotion",
+            "render",
+            str(entry_point),
+            render["composition_id"],
+            str(output_path),
+        ]
+
+        # Run Remotion render
+        result = subprocess.run(
+            cmd,
+            cwd=str(RENDERER_DIR),
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+
+        if result.returncode != 0:
+            raise RuntimeError(f"Remotion render failed: {result.stderr}")
+
+        if not output_path.exists():
+            raise RuntimeError(f"Render output not found: {output_path}")
+
+        # Validate output with ffprobe — must succeed before marking complete
+        probe_cmd = [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(output_path),
+        ]
+        probe_result = subprocess.run(
+            probe_cmd,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+        if probe_result.returncode != 0:
+            raise RuntimeError(
+                f"FFprobe validation failed: {probe_result.stderr}"
+            )
+
+        probe_data = json.loads(probe_result.stdout)
+
+        duration_seconds = None
+        width = None
+        height = None
+        fps = None
+        codec = None
+        has_video_stream = False
+
+        fmt = probe_data.get("format", {})
+        if fmt.get("duration"):
+            duration_seconds = float(fmt["duration"])
+        for stream in probe_data.get("streams", []):
+            if stream.get("codec_type") == "video":
+                has_video_stream = True
+                width = stream.get("width")
+                height = stream.get("height")
+                codec = stream.get("codec_name")
+                if stream.get("r_frame_rate"):
+                    parts = stream["r_frame_rate"].split("/")
+                    if len(parts) == 2 and int(parts[1]) > 0:
+                        fps = float(parts[0]) / float(parts[1])
+
+        if not has_video_stream:
+            raise RuntimeError(
+                "FFprobe found no video stream in render output"
+            )
+
+        update_render(
+            render_id,
+            {
+                "status": "completed",
+                "progress": 100,
+                "output_path": str(output_path),
+                "duration_seconds": duration_seconds,
+                "width": width,
+                "height": height,
+                "fps": fps,
+                "codec": codec,
+            },
+            raw_fields=["completed_at = CURRENT_TIMESTAMP"],
+        )
+
+        return {
+            "status": "completed",
+            "render_id": render_id,
+            "output_path": str(output_path),
+            "duration_seconds": duration_seconds,
+        }
+
+    except subprocess.TimeoutExpired:
+        update_render(
+            render_id,
+            {
+                "status": "failed",
+                "error_message": "Render timed out after 10 minutes",
+            },
+            raw_fields=["completed_at = CURRENT_TIMESTAMP"],
+        )
+        raise
+    except Exception as e:
+        # Increment retry count
+        with connect() as conn:
+            row = conn.execute(
+                "SELECT retry_count, max_retries FROM renders WHERE id = ?",
+                (render_id,),
+            ).fetchone()
+            if row:
+                retry_count = (row["retry_count"] or 0) + 1
+                max_retries = row["max_retries"] or 3
+                new_status = "failed" if retry_count >= max_retries else "queued"
+                conn.execute(
+                    """
+                    UPDATE renders SET status = ?, retry_count = ?,
+                    error_message = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (new_status, retry_count, str(e), render_id),
+                )
+                conn.commit()
+        raise
+
+
+# =========================================================================
+# Production Orchestrator Tasks (Phase 1)
+# =========================================================================
+
+
+@celery.task(name="studio.production.transition")
+def production_transition(
+    production_id: int,
+    new_status: str,
+    approved: bool = False,
+    approval_gate: str | None = None,
+    error_message: str | None = None,
+    inputs_json: str | None = None,
+):
+    """Asynchronously handle a production state transition."""
+    from backend.db import (
+        transition_production,
+        get_production,
+        list_production_stages,
+        create_production_stage,
+        update_production,
+    )
+    import json
+
+    try:
+        result = transition_production(
+            production_id=production_id,
+            new_status=new_status,
+            approved=approved,
+            approval_gate=approval_gate,
+            error_message=error_message,
+            inputs_json=inputs_json,
+        )
+        if result is None:
+            raise RuntimeError(f"Production {production_id} not found")
+
+        # Ensure a stage record exists for the new status
+        production = get_production(production_id)
+        if production:
+            stages = list_production_stages(production_id)
+            stage_orders = {
+                "CREATED": 0, "RESEARCHING": 1, "STYLE_READY": 2, "SCRIPT_READY": 3,
+                "STORYBOARD_READY": 4, "ASSETS_READY": 5, "BUILDING": 6,
+                "DRAFT_READY": 7, "REVISING": 8, "FINAL_RENDERING": 9, "COMPLETED": 10,
+            }
+            order = stage_orders.get(new_status, 0)
+            existing = [
+                s for s in stages
+                if s["stage_name"] == new_status and s["status"] != "completed"
+            ]
+            if not existing:
+                create_production_stage(
+                    production_id=production_id,
+                    stage_name=new_status,
+                    stage_order=order,
+                    status="in_progress",
+                    inputs_json=inputs_json or "{}",
+                )
+
+        return {
+            "status": "completed",
+            "production_id": production_id,
+            "new_status": new_status,
+        }
+
+    except Exception as e:
+        # Mark production as failed on unexpected error
+        try:
+            update_production(
+                production_id,
+                {"status": "FAILED", "error_message": str(e)},
+            )
+        except Exception:
+            pass
+        raise
+
+
+@celery.task(name="studio.production.retry_stage")
+def retry_production_stage(production_id: int, stage_name: str):
+    """Retry a failed production stage.
+
+    Resets the named stage to pending and transitions the production
+    back to that stage, preserving approved upstream work.
+    """
+    from backend.db import (
+        get_production,
+        update_production,
+        list_production_stages,
+        update_production_stage,
+    )
+
+    try:
+        production = get_production(production_id)
+        if not production:
+            raise RuntimeError(f"Production {production_id} not found")
+
+        # Reset the failed stage to pending
+        stages = list_production_stages(production_id)
+        for s in stages:
+            if s["stage_name"] == stage_name:
+                update_production_stage(
+                    s["id"],
+                    {"status": "pending", "error_message": None},
+                )
+
+        # Transition production back to the stage for retry
+        update_production(
+            production_id,
+            {
+                "status": stage_name,
+                "current_stage": stage_name,
+                "error_message": None,
+            },
+        )
+
+        return {
+            "status": "completed",
+            "production_id": production_id,
+            "retried_stage": stage_name,
+        }
+    except Exception as e:
+        raise

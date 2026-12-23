@@ -460,6 +460,357 @@ def list_storyboard_revisions(storyboard_id: int) -> list[dict]:
         return [dict(row) for row in rows]
 
 
+# --- Production Orchestrator (Phase 1) ---
+
+PRODUCTION_STATUSES = {
+    "CREATED", "RESEARCHING", "STYLE_READY", "SCRIPT_READY",
+    "STORYBOARD_READY", "ASSETS_READY", "BUILDING", "DRAFT_READY",
+    "REVISING", "FINAL_RENDERING", "COMPLETED", "FAILED",
+}
+
+# Valid state transitions: from -> [allowed to]
+_PRODUCTION_TRANSITIONS = {
+    "CREATED": ["RESEARCHING"],
+    "RESEARCHING": ["STYLE_READY"],
+    "STYLE_READY": ["SCRIPT_READY", "REVISING"],
+    "SCRIPT_READY": ["STORYBOARD_READY", "REVISING"],
+    "STORYBOARD_READY": ["ASSETS_READY", "REVISING"],
+    "ASSETS_READY": ["BUILDING"],
+    "BUILDING": ["DRAFT_READY"],
+    "DRAFT_READY": ["FINAL_RENDERING", "REVISING"],
+    "REVISING": ["STYLE_READY", "SCRIPT_READY", "STORYBOARD_READY", "ASSETS_READY", "BUILDING", "DRAFT_READY", "FINAL_RENDERING"],
+    "FINAL_RENDERING": ["COMPLETED", "REVISING"],
+    "COMPLETED": [],
+    "FAILED": ["RESEARCHING", "STYLE_READY", "SCRIPT_READY", "STORYBOARD_READY", "ASSETS_READY", "BUILDING", "DRAFT_READY", "FINAL_RENDERING"],
+}
+
+# Stages requiring approval before advancing FROM them
+_APPROVAL_GATES = {
+    "STYLE_READY": "style_profile",
+    "SCRIPT_READY": "script",
+    "STORYBOARD_READY": "storyboard",
+    "DRAFT_READY": "draft_review",
+    "FINAL_RENDERING": "final_export",
+}
+
+# The complete set of valid approval gate names
+VALID_APPROVAL_GATES = frozenset(_APPROVAL_GATES.values())
+
+
+def create_production(
+    project_id: int,
+    title: str = "",
+    description: str = "",
+    pipeline_type: str = "general",
+    status: str = "CREATED",
+    max_retries: int = 3,
+) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO productions (project_id, title, description, pipeline_type, status, current_stage, max_retries)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (project_id, title, description, pipeline_type, status, status, max_retries),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_production(production_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM productions WHERE id = ?", (production_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_productions(
+    project_id: int | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM productions WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if status is not None:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def update_production(production_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [production_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE productions SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def _is_valid_transition(from_status: str, to_status: str) -> bool:
+    allowed = _PRODUCTION_TRANSITIONS.get(from_status, [])
+    return to_status in allowed
+
+
+def _requires_approval(from_status: str) -> str | None:
+    return _APPROVAL_GATES.get(from_status)
+
+
+def transition_production(
+    production_id: int,
+    new_status: str,
+    approved: bool = False,
+    approval_gate: str | None = None,
+    error_message: str | None = None,
+    inputs_json: str | None = None,
+) -> dict | None:
+    """Transition a production to a new state with validation.
+
+    Enforces the state machine and approval gates. Returns the updated
+    production record, or None if the production does not exist.
+    Raises ValueError for invalid transitions or missing approvals.
+    """
+    import json
+
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM productions WHERE id = ?", (production_id,)
+        ).fetchone()
+        if not row:
+            return None
+
+        current = row["status"]
+
+        # Validate transition
+        if not _is_valid_transition(current, new_status):
+            raise ValueError(
+                f"Invalid transition from '{current}' to '{new_status}'. "
+                f"Allowed: {sorted(_PRODUCTION_TRANSITIONS.get(current, []))}"
+            )
+
+        # Check approval gate when leaving an approval-required stage
+        gate = _requires_approval(current)
+        if gate is not None and new_status != "REVISING":
+            approved_stages = json.loads(row["approved_stages"] or "[]")
+            if gate not in approved_stages and not approved:
+                raise ValueError(
+                    f"Approval required for gate '{gate}' before advancing from '{current}'. "
+                    f"Use the approve endpoint first."
+                )
+
+        updates: dict = {
+            "status": new_status,
+            "current_stage": new_status,
+        }
+        if error_message is not None:
+            updates["error_message"] = error_message
+        if inputs_json is not None:
+            updates["inputs_json"] = inputs_json
+
+        fields = []
+        values = []
+        for k, v in updates.items():
+            fields.append(f"{k} = ?")
+            values.append(v)
+
+        if new_status == "COMPLETED":
+            fields.append("completed_at = CURRENT_TIMESTAMP")
+
+        fields_str = ", ".join(fields)
+        sql = (
+            f"UPDATE productions SET {fields_str}, updated_at = CURRENT_TIMESTAMP "
+            f"WHERE id = ?"
+        )
+        values.append(production_id)
+        conn.execute(sql, values)
+        conn.commit()
+
+    return get_production(production_id)
+
+
+def approve_stage(production_id: int, gate: str, approved_by: str | None = None) -> bool:
+    """Record that an approval gate has been passed for a production.
+
+    Only the five defined approval gates are accepted. The approval,
+    including who gave it, is persisted in the approvals table for
+    auditability. Repeated approvals for the same gate are idempotent:
+    the existing record is updated rather than duplicated.
+    """
+    import json
+
+    if gate not in VALID_APPROVAL_GATES:
+        raise ValueError(
+            f"Unsupported approval gate '{gate}'. "
+            f"Valid gates: {sorted(VALID_APPROVAL_GATES)}"
+        )
+
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM productions WHERE id = ?", (production_id,)
+        ).fetchone()
+        if not row:
+            return False
+
+        approved_stages = json.loads(row["approved_stages"] or "[]")
+        if gate not in approved_stages:
+            approved_stages.append(gate)
+        conn.execute(
+            "UPDATE productions SET approved_stages = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            (json.dumps(approved_stages), production_id),
+        )
+        conn.execute(
+            """
+            INSERT INTO approvals (production_id, gate, approved_by, approved_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(production_id, gate) DO UPDATE SET
+                approved_by = excluded.approved_by,
+                approved_at = CURRENT_TIMESTAMP
+            """,
+            (production_id, gate, approved_by),
+        )
+        conn.commit()
+    return True
+
+
+def create_production_stage(
+    production_id: int,
+    stage_name: str,
+    stage_order: int,
+    status: str = "pending",
+    version: int = 1,
+    inputs_json: str = "{}",
+) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO production_stages (production_id, stage_name, stage_order, status, version, inputs_json)
+            VALUES (?, ?, ?, ?, ?, ?)
+            """,
+            (production_id, stage_name, stage_order, status, version, inputs_json),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_production_stage(stage_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM production_stages WHERE id = ?", (stage_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_production_stages(production_id: int) -> list[dict]:
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM production_stages WHERE production_id = ? ORDER BY stage_order ASC, created_at ASC",
+            (production_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+
+def update_production_stage(stage_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [stage_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE production_stages SET {fields} WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# --- Render Job CRUD (Phase 2) ---
+
+RENDER_STATUSES = {"queued", "rendering", "completed", "failed"}
+
+
+def create_render(
+    production_id: int | None = None,
+    composition_id: str = "DefaultComposition",
+    output_filename: str = "",
+    status: str = "queued",
+    max_retries: int = 3,
+) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO renders (production_id, composition_id, output_filename, status, max_retries)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (production_id, composition_id, output_filename, status, max_retries),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_render(render_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM renders WHERE id = ?", (render_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_renders(
+    production_id: int | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM renders WHERE 1=1"
+        params: list = []
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        if status is not None:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def update_render(
+    render_id: int,
+    updates: dict,
+    raw_fields: list[str] | None = None,
+) -> bool:
+    if not updates and not raw_fields:
+        return False
+    fields = [f"{k} = ?" for k in updates]
+    values = list(updates.values())
+    if raw_fields:
+        fields.extend(raw_fields)
+    fields_str = ", ".join(fields)
+    values.append(render_id)
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE renders SET {fields_str}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
 def init_db():
     with connect() as conn:
         conn.executescript('''
@@ -608,4 +959,79 @@ def init_db():
         CREATE INDEX IF NOT EXISTS idx_storyboards_concept_id ON storyboards(concept_id);
         CREATE INDEX IF NOT EXISTS idx_storyboard_scenes_storyboard_id ON storyboard_scenes(storyboard_id);
         CREATE INDEX IF NOT EXISTS idx_storyboard_revisions_storyboard_id ON storyboard_revisions(storyboard_id);
+        CREATE TABLE IF NOT EXISTS productions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'CREATED',
+            current_stage TEXT NOT NULL DEFAULT 'CREATED',
+            pipeline_type TEXT NOT NULL DEFAULT 'general',
+            approved_stages TEXT NOT NULL DEFAULT '[]',
+            stage_versions TEXT NOT NULL DEFAULT '{}',
+            inputs_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 3,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TEXT,
+            FOREIGN KEY(project_id) REFERENCES projects(id)
+        );
+        CREATE TABLE IF NOT EXISTS production_stages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            production_id INTEGER NOT NULL,
+            stage_name TEXT NOT NULL,
+            stage_order INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'pending',
+            version INTEGER NOT NULL DEFAULT 1,
+            inputs_json TEXT NOT NULL DEFAULT '{}',
+            outputs_json TEXT NOT NULL DEFAULT '{}',
+            error_message TEXT,
+            started_at TEXT,
+            completed_at TEXT,
+            approved_at TEXT,
+            approved_by TEXT,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(production_id) REFERENCES productions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_productions_project_id ON productions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_productions_status ON productions(status);
+        CREATE INDEX IF NOT EXISTS idx_production_stages_production_id ON production_stages(production_id);
+        CREATE INDEX IF NOT EXISTS idx_production_stages_stage_name ON production_stages(stage_name);
+        CREATE TABLE IF NOT EXISTS approvals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            production_id INTEGER NOT NULL,
+            gate TEXT NOT NULL,
+            approved_by TEXT,
+            approved_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(production_id) REFERENCES productions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_approvals_production_id ON approvals(production_id);
+        CREATE INDEX IF NOT EXISTS idx_approvals_gate ON approvals(gate);
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_approvals_production_gate ON approvals(production_id, gate);
+        CREATE TABLE IF NOT EXISTS renders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            production_id INTEGER,
+            composition_id TEXT NOT NULL DEFAULT 'DefaultComposition',
+            output_filename TEXT NOT NULL DEFAULT '',
+            output_path TEXT,
+            status TEXT NOT NULL DEFAULT 'queued',
+            progress INTEGER NOT NULL DEFAULT 0,
+            duration_seconds REAL,
+            width INTEGER,
+            height INTEGER,
+            fps REAL,
+            codec TEXT,
+            error_message TEXT,
+            retry_count INTEGER NOT NULL DEFAULT 0,
+            max_retries INTEGER NOT NULL DEFAULT 3,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            completed_at TEXT,
+            FOREIGN KEY(production_id) REFERENCES productions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_renders_production_id ON renders(production_id);
+        CREATE INDEX IF NOT EXISTS idx_renders_status ON renders(status);
         ''')

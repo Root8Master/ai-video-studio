@@ -43,6 +43,22 @@ from backend.db import (
     update_storyboard_scene,
     create_storyboard_revision,
     list_storyboard_revisions,
+    # Production Orchestrator (Phase 1)
+    create_production,
+    get_production,
+    list_productions,
+    update_production,
+    transition_production,
+    approve_stage,
+    create_production_stage,
+    get_production_stage,
+    list_production_stages,
+    update_production_stage,
+    # Render Jobs (Phase 2)
+    create_render,
+    get_render,
+    list_renders,
+    update_render,
 )
 from worker.tasks import (
     extract_metadata,
@@ -74,6 +90,16 @@ from backend.schemas import (
     StoryboardSceneCreate,
     StoryboardSceneOut,
     StoryboardRevisionOut,
+    # Production Orchestrator (Phase 1)
+    ProductionCreate,
+    ProductionOut,
+    ProductionTransitionRequest,
+    ProductionApprovalRequest,
+    ProductionStageCreate,
+    ProductionStageOut,
+    # Render Jobs (Phase 2)
+    RenderCreate,
+    RenderOut,
 )
 from backend.ai_director.provider_router import ProviderRouter
 from backend.ai_director.media_analyzer import analyze_project_media
@@ -857,6 +883,239 @@ def export_storyboard_endpoint(storyboard_id: int):
         })
 
     return handoff
+
+
+# =========================================================================
+# Production Orchestrator APIs (Phase 1)
+# =========================================================================
+
+
+@app.post("/api/v1/productions", status_code=201, response_model=ProductionOut)
+def create_production_endpoint(body: ProductionCreate):
+    """Create a new production record for a project."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    pid = create_production(
+        project_id=body.project_id,
+        title=body.title,
+        description=body.description,
+        pipeline_type=body.pipeline_type,
+        max_retries=body.max_retries,
+    )
+    rec = get_production(pid)
+    return rec
+
+
+@app.get("/api/v1/productions", response_model=List[ProductionOut])
+def list_productions_endpoint(
+    project_id: int | None = Query(None),
+    status: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List productions, optionally filtered by project or status."""
+    return list_productions(project_id=project_id, status=status, limit=limit, offset=offset)
+
+
+@app.get("/api/v1/productions/{production_id}", response_model=ProductionOut)
+def get_production_endpoint(production_id: int):
+    """Get a specific production."""
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+    return rec
+
+
+@app.put("/api/v1/productions/{production_id}", response_model=ProductionOut)
+def update_production_endpoint(production_id: int, body: ProductionCreate):
+    """Update production metadata (title, description, pipeline_type)."""
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+    update_production(
+        production_id,
+        {
+            "title": body.title,
+            "description": body.description,
+            "pipeline_type": body.pipeline_type,
+        },
+    )
+    return get_production(production_id)
+
+
+@app.post("/api/v1/productions/{production_id}/transition", response_model=ProductionOut)
+def transition_production_endpoint(production_id: int, body: ProductionTransitionRequest):
+    """Transition a production to a new state.
+
+    Enforces the state machine and approval gates. Certain transitions
+    require prior approval via the /approve endpoint.
+    """
+    try:
+        rec = transition_production(
+            production_id=production_id,
+            new_status=body.new_status,
+            approved=body.approved,
+            approval_gate=body.approval_gate,
+            error_message=body.error_message,
+            inputs_json=body.inputs_json,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if rec is None:
+        raise HTTPException(status_code=404, detail="Production not found")
+    return rec
+
+
+@app.post("/api/v1/productions/{production_id}/approve", response_model=ProductionOut)
+def approve_production_endpoint(production_id: int, body: ProductionApprovalRequest):
+    """Record an approval gate for a production.
+
+    Approved gates are required before advancing past certain stages
+    (style profile, script, storyboard, draft review, final export).
+    """
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+
+    success = approve_stage(production_id, body.gate, body.approved_by)
+    if not success:
+        raise HTTPException(status_code=500, detail="Failed to record approval")
+    return get_production(production_id)
+
+
+@app.post("/api/v1/productions/{production_id}/revise", response_model=ProductionOut)
+def revise_production_endpoint(production_id: int):
+    """Request a revision, moving the production to the REVISING state.
+
+    Approved upstream work is preserved; only downstream stages are
+    affected by the revision.
+    """
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+
+    try:
+        result = transition_production(
+            production_id=production_id,
+            new_status="REVISING",
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if result is None:
+        raise HTTPException(status_code=404, detail="Production not found")
+    return result
+
+
+@app.get("/api/v1/productions/{production_id}/stages", response_model=List[ProductionStageOut])
+def list_production_stages_endpoint(production_id: int):
+    """List all stage records for a production."""
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+    return list_production_stages(production_id)
+
+
+@app.post("/api/v1/productions/{production_id}/stages", response_model=ProductionStageOut, status_code=201)
+def create_production_stage_endpoint(production_id: int, body: ProductionStageCreate):
+    """Create a stage record for a production.
+
+    The URL production_id is authoritative. A body production_id that
+    does not match the URL is rejected.
+    """
+    if body.production_id is not None and body.production_id != production_id:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Body production_id ({body.production_id}) does not match "
+                f"URL production_id ({production_id})"
+            ),
+        )
+
+    rec = get_production(production_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Production not found")
+
+    sid = create_production_stage(
+        production_id=production_id,
+        stage_name=body.stage_name,
+        stage_order=body.stage_order,
+        status=body.status,
+        version=body.version,
+        inputs_json=body.inputs_json,
+    )
+    srec = get_production_stage(sid)
+    return srec
+
+
+# =========================================================================
+# Render Job APIs (Phase 2)
+# =========================================================================
+
+
+@app.post("/api/v1/renders", status_code=201, response_model=RenderOut)
+def create_render_endpoint(body: RenderCreate):
+    """Create a render job and dispatch it to the Celery worker.
+
+    The render task runs Remotion + Chromium to produce an MP4 file.
+    """
+    from worker.tasks import render_video
+
+    if body.production_id is not None:
+        production = get_production(body.production_id)
+        if not production:
+            raise HTTPException(status_code=404, detail="Production not found")
+
+    rid = create_render(
+        production_id=body.production_id,
+        composition_id=body.composition_id,
+        output_filename=body.output_filename,
+        max_retries=body.max_retries,
+    )
+
+    # Dispatch the render task asynchronously
+    render_video.delay(rid)
+
+    rec = get_render(rid)
+    return rec
+
+
+@app.get("/api/v1/renders", response_model=List[RenderOut])
+def list_renders_endpoint(
+    production_id: int | None = Query(None),
+    status: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List render jobs, optionally filtered by production or status."""
+    return list_renders(production_id=production_id, status=status, limit=limit, offset=offset)
+
+
+@app.get("/api/v1/renders/{render_id}", response_model=RenderOut)
+def get_render_endpoint(render_id: int):
+    """Get a specific render job and its status."""
+    rec = get_render(render_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Render not found")
+    return rec
+
+
+@app.put("/api/v1/renders/{render_id}", response_model=RenderOut)
+def update_render_endpoint(render_id: int, body: RenderCreate):
+    """Update render job metadata (composition, output filename)."""
+    rec = get_render(render_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Render not found")
+    update_render(
+        render_id,
+        {
+            "composition_id": body.composition_id,
+            "output_filename": body.output_filename,
+        },
+    )
+    return get_render(render_id)
 
 
 def _safe_json_loads(text: str, default: Any = None) -> Any:

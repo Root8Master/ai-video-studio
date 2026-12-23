@@ -1,0 +1,19 @@
+{
+  "name": "ai-video-studio-renderer",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "render": "remotion render"
+  },
+  "dependencies": {
+    "@remotion/renderer": "4.0.551",
+    "@remotion/cli": "4.0.551",
+    "remotion": "4.0.551",
+    "react": "19.1.1",
+    "react-dom": "19.1.1"
+  },
+  "devDependencies": {
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.7"
+  }
+}
