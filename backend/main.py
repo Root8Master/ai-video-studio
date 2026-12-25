@@ -57,8 +57,36 @@ from backend.db import (
     # Render Jobs (Phase 2)
     create_render,
     get_render,
+    get_render_with_storyboard,
     list_renders,
     update_render,
+    # Storytelling Pipeline (Phase 3)
+    create_story_brief,
+    get_story_brief,
+    list_story_briefs,
+    update_story_brief,
+    create_script_version,
+    get_script_version,
+    list_script_versions,
+    get_current_script_version,
+    update_script_version,
+    create_style_bible_version,
+    get_style_bible_version,
+    list_style_bible_versions,
+    get_current_style_bible,
+    get_approved_style_bible,
+    update_style_bible_version,
+    create_character_definition,
+    get_character_definition,
+    list_character_definitions,
+    get_current_character,
+    update_character_definition,
+    create_storyboard_version,
+    get_storyboard_version,
+    list_storyboard_versions,
+    get_current_storyboard_version,
+    get_approved_storyboard_version,
+    update_storyboard_version,
 )
 from worker.tasks import (
     extract_metadata,
@@ -100,6 +128,19 @@ from backend.schemas import (
     # Render Jobs (Phase 2)
     RenderCreate,
     RenderOut,
+    # Storytelling Pipeline (Phase 3)
+    StoryBriefCreate,
+    StoryBriefOut,
+    ScriptVersionCreate,
+    ScriptVersionOut,
+    StyleBibleVersionCreate,
+    StyleBibleVersionOut,
+    CharacterDefinitionCreate,
+    CharacterDefinitionOut,
+    StoryboardVersionCreate,
+    StoryboardVersionOut,
+    StoryboardApproveRequest,
+    StoryboardRenderRequest,
 )
 from backend.ai_director.provider_router import ProviderRouter
 from backend.ai_director.media_analyzer import analyze_project_media
@@ -1116,6 +1157,563 @@ def update_render_endpoint(render_id: int, body: RenderCreate):
         },
     )
     return get_render(render_id)
+
+
+# =========================================================================
+# Story Brief APIs (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+
+@app.post("/api/v1/story-briefs", status_code=201, response_model=StoryBriefOut)
+def create_story_brief_endpoint(body: StoryBriefCreate):
+    """Create a story brief for a storytelling project."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    bid = create_story_brief(
+        project_id=body.project_id,
+        production_id=body.production_id,
+        title=body.title,
+        premise=body.premise,
+        audience=body.audience,
+        platform=body.platform,
+        target_duration_seconds=body.target_duration_seconds,
+        aspect_ratio=body.aspect_ratio,
+        language=body.language,
+        genre=body.genre,
+        tone=body.tone,
+        mood=body.mood,
+        key_message=body.key_message,
+        narration_preferences=body.narration_preferences,
+        dialogue_preferences=body.dialogue_preferences,
+        user_constraints=body.user_constraints,
+        production_notes=body.production_notes,
+        brief_json=body.brief_json,
+        asset_references=body.asset_references,
+        status=body.status,
+    )
+    rec = get_story_brief(bid)
+    return rec
+
+
+@app.get("/api/v1/story-briefs", response_model=List[StoryBriefOut])
+def list_story_briefs_endpoint(
+    project_id: int | None = Query(None),
+    production_id: int | None = Query(None),
+    status: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List story briefs with optional filters."""
+    return list_story_briefs(
+        project_id=project_id,
+        production_id=production_id,
+        status=status,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/v1/story-briefs/{brief_id}", response_model=StoryBriefOut)
+def get_story_brief_endpoint(brief_id: int):
+    """Get a specific story brief."""
+    rec = get_story_brief(brief_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Story brief not found")
+    return rec
+
+
+@app.put("/api/v1/story-briefs/{brief_id}", response_model=StoryBriefOut)
+def update_story_brief_endpoint(brief_id: int, body: StoryBriefCreate):
+    """Update a story brief."""
+    rec = get_story_brief(brief_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Story brief not found")
+    update_story_brief(
+        brief_id,
+        {
+            "title": body.title,
+            "premise": body.premise,
+            "audience": body.audience,
+            "platform": body.platform,
+            "target_duration_seconds": body.target_duration_seconds,
+            "aspect_ratio": body.aspect_ratio,
+            "language": body.language,
+            "genre": body.genre,
+            "tone": body.tone,
+            "mood": body.mood,
+            "key_message": body.key_message,
+            "narration_preferences": body.narration_preferences,
+            "dialogue_preferences": body.dialogue_preferences,
+            "user_constraints": body.user_constraints,
+            "production_notes": body.production_notes,
+            "brief_json": body.brief_json,
+            "asset_references": body.asset_references,
+            "status": body.status,
+        },
+    )
+    return get_story_brief(brief_id)
+
+
+# =========================================================================
+# Script Version APIs (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+
+@app.post("/api/v1/scripts", status_code=201, response_model=ScriptVersionOut)
+def create_script_endpoint(body: ScriptVersionCreate):
+    """Create a new script version for a project."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    sid = create_script_version(
+        project_id=body.project_id,
+        production_id=body.production_id,
+        story_brief_id=body.story_brief_id,
+        title=body.title,
+        beats_json=json.dumps([b.model_dump() for b in body.beats]),
+        narration_json=json.dumps(body.narration_segments),
+        dialogue_json=json.dumps(body.dialogue_segments),
+        total_estimated_seconds=body.total_estimated_seconds,
+        target_duration_seconds=body.target_duration_seconds,
+        timing_valid=1 if body.total_estimated_seconds and body.target_duration_seconds
+                         and abs(body.total_estimated_seconds - body.target_duration_seconds) < 1.0
+                         else 0,
+        script_json=body.script_json,
+        status=body.status,
+    )
+    rec = get_script_version(sid)
+    return rec
+
+
+@app.get("/api/v1/scripts", response_model=List[ScriptVersionOut])
+def list_scripts_endpoint(
+    project_id: int | None = Query(None),
+    production_id: int | None = Query(None),
+    story_brief_id: int | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List script versions with optional filters."""
+    return list_script_versions(
+        project_id=project_id,
+        production_id=production_id,
+        story_brief_id=story_brief_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/v1/scripts/{script_id}", response_model=ScriptVersionOut)
+def get_script_endpoint(script_id: int):
+    """Get a specific script version."""
+    rec = get_script_version(script_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Script version not found")
+    return rec
+
+
+@app.get("/api/v1/scripts/current", response_model=ScriptVersionOut)
+def get_current_script_endpoint(project_id: int = Query(...)):
+    """Get the current script version for a project."""
+    rec = get_current_script_version(project_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No current script version found")
+    return rec
+
+
+@app.put("/api/v1/scripts/{script_id}", response_model=ScriptVersionOut)
+def update_script_endpoint(script_id: int, body: ScriptVersionCreate):
+    """Update a script version (creates new version if is_current changes)."""
+    rec = get_script_version(script_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Script version not found")
+    update_script_version(
+        script_id,
+        {
+            "title": body.title,
+            "beats_json": json.dumps([b.model_dump() for b in body.beats]),
+            "narration_json": json.dumps(body.narration_segments),
+            "dialogue_json": json.dumps(body.dialogue_segments),
+            "total_estimated_seconds": body.total_estimated_seconds,
+            "target_duration_seconds": body.target_duration_seconds,
+            "timing_valid": 1 if body.total_estimated_seconds and body.target_duration_seconds
+                             and abs(body.total_estimated_seconds - body.target_duration_seconds) < 1.0
+                             else 0,
+            "script_json": body.script_json,
+            "status": body.status,
+        },
+    )
+    return get_script_version(script_id)
+
+
+# =========================================================================
+# Style Bible Version APIs (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+
+@app.post("/api/v1/style-bibles", status_code=201, response_model=StyleBibleVersionOut)
+def create_style_bible_endpoint(body: StyleBibleVersionCreate):
+    """Create a new Style Bible version."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    bid = create_style_bible_version(
+        project_id=body.project_id,
+        production_id=body.production_id,
+        title=body.title,
+        style_direction=body.style_direction,
+        color_palette_json=json.dumps(body.color_palette),
+        typography_json=json.dumps(body.typography),
+        background_rules_json=json.dumps(body.background_rules),
+        lighting_rules_json=json.dumps(body.lighting_rules),
+        composition_rules_json=json.dumps(body.composition_rules),
+        character_design_rules_json=json.dumps(body.character_design_rules),
+        line_weight_json=body.line_weight,
+        shape_language_json=body.shape_language,
+        texture_detail_level=body.texture_detail_level,
+        motion_transition_json=json.dumps(body.motion_transition),
+        consistency_rules_json=json.dumps(body.consistency_rules),
+        exclusions_json=json.dumps(body.exclusions),
+        reference_asset_ids=json.dumps(body.reference_asset_ids),
+        bible_json=body.bible_json,
+        style_json=body.style_json,
+        is_approved=1 if body.is_approved else 0,
+    )
+    rec = get_style_bible_version(bid)
+    return rec
+
+
+@app.get("/api/v1/style-bibles", response_model=List[StyleBibleVersionOut])
+def list_style_bibles_endpoint(
+    project_id: int | None = Query(None),
+    production_id: int | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List Style Bible versions with optional filters."""
+    return list_style_bible_versions(
+        project_id=project_id,
+        production_id=production_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/v1/style-bibles/{bible_id}", response_model=StyleBibleVersionOut)
+def get_style_bible_endpoint(bible_id: int):
+    """Get a specific Style Bible version."""
+    rec = get_style_bible_version(bible_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Style Bible version not found")
+    return rec
+
+
+@app.get("/api/v1/style-bibles/current", response_model=StyleBibleVersionOut)
+def get_current_style_bible_endpoint(project_id: int = Query(...)):
+    """Get the current Style Bible version for a project."""
+    rec = get_current_style_bible(project_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No current Style Bible version found")
+    return rec
+
+
+@app.get("/api/v1/style-bibles/approved", response_model=StyleBibleVersionOut)
+def get_approved_style_bible_endpoint(project_id: int = Query(...)):
+    """Get the approved Style Bible version for a project."""
+    rec = get_approved_style_bible(project_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No approved Style Bible version found")
+    return rec
+
+
+@app.put("/api/v1/style-bibles/{bible_id}", response_model=StyleBibleVersionOut)
+def update_style_bible_endpoint(bible_id: int, body: StyleBibleVersionCreate):
+    """Update a Style Bible version."""
+    rec = get_style_bible_version(bible_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Style Bible version not found")
+    update_style_bible_version(
+        bible_id,
+        {
+            "title": body.title,
+            "style_direction": body.style_direction,
+            "color_palette_json": json.dumps(body.color_palette),
+            "typography_json": json.dumps(body.typography),
+            "background_rules_json": json.dumps(body.background_rules),
+            "lighting_rules_json": json.dumps(body.lighting_rules),
+            "composition_rules_json": json.dumps(body.composition_rules),
+            "character_design_rules_json": json.dumps(body.character_design_rules),
+            "line_weight_json": body.line_weight,
+            "shape_language_json": body.shape_language,
+            "texture_detail_level": body.texture_detail_level,
+            "motion_transition_json": json.dumps(body.motion_transition),
+            "consistency_rules_json": json.dumps(body.consistency_rules),
+            "exclusions_json": json.dumps(body.exclusions),
+            "reference_asset_ids": json.dumps(body.reference_asset_ids),
+            "bible_json": body.bible_json,
+            "style_json": body.style_json,
+        },
+    )
+    return get_style_bible_version(bible_id)
+
+
+# =========================================================================
+# Character Definition APIs (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+
+@app.post("/api/v1/characters", status_code=201, response_model=CharacterDefinitionOut)
+def create_character_endpoint(body: CharacterDefinitionCreate):
+    """Create a new character definition version."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    cid = create_character_definition(
+        project_id=body.project_id,
+        production_id=body.production_id,
+        name=body.name,
+        description=body.description,
+        story_role=body.story_role,
+        visual_design_json=json.dumps(body.visual_design),
+        silhouette_rules_json=json.dumps(body.silhouette_rules),
+        palette_json=json.dumps(body.palette),
+        clothing_rules_json=json.dumps(body.clothing_rules),
+        accessory_rules_json=json.dumps(body.accessory_rules),
+        expressions_json=json.dumps(body.expressions),
+        poses_json=json.dumps(body.poses),
+        rig_component_refs=json.dumps(body.rig_component_refs),
+        asset_id=body.asset_id,
+        status=body.status,
+    )
+    rec = get_character_definition(cid)
+    return rec
+
+
+@app.get("/api/v1/characters", response_model=List[CharacterDefinitionOut])
+def list_characters_endpoint(
+    project_id: int | None = Query(None),
+    production_id: int | None = Query(None),
+    name: str | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List character definitions with optional filters."""
+    return list_character_definitions(
+        project_id=project_id,
+        production_id=production_id,
+        name=name,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/v1/characters/{character_id}", response_model=CharacterDefinitionOut)
+def get_character_endpoint(character_id: int):
+    """Get a specific character definition."""
+    rec = get_character_definition(character_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Character definition not found")
+    return rec
+
+
+@app.get("/api/v1/characters/current", response_model=CharacterDefinitionOut)
+def get_current_character_endpoint(
+    project_id: int = Query(...),
+    name: str = Query(...),
+):
+    """Get the current character definition for a project and name."""
+    rec = get_current_character(project_id, name)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No current character definition found")
+    return rec
+
+
+@app.put("/api/v1/characters/{character_id}", response_model=CharacterDefinitionOut)
+def update_character_endpoint(character_id: int, body: CharacterDefinitionCreate):
+    """Update a character definition (creates new version)."""
+    rec = get_character_definition(character_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Character definition not found")
+    update_character_definition(
+        character_id,
+        {
+            "name": body.name,
+            "description": body.description,
+            "story_role": body.story_role,
+            "visual_design_json": json.dumps(body.visual_design),
+            "silhouette_rules_json": json.dumps(body.silhouette_rules),
+            "palette_json": json.dumps(body.palette),
+            "clothing_rules_json": json.dumps(body.clothing_rules),
+            "accessory_rules_json": json.dumps(body.accessory_rules),
+            "expressions_json": json.dumps(body.expressions),
+            "poses_json": json.dumps(body.poses),
+            "rig_component_refs": json.dumps(body.rig_component_refs),
+            "asset_id": body.asset_id,
+            "status": body.status,
+        },
+    )
+    return get_character_definition(character_id)
+
+
+# =========================================================================
+# Storyboard Version APIs (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+
+@app.post("/api/v1/storyboard-versions", status_code=201, response_model=StoryboardVersionOut)
+def create_storyboard_version_endpoint(body: StoryboardVersionCreate):
+    """Create a new storyboard version."""
+    with connect() as conn:
+        row = conn.execute("SELECT * FROM projects WHERE id = ?", (body.project_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Project not found")
+
+    sid = create_storyboard_version(
+        project_id=body.project_id,
+        production_id=body.production_id,
+        story_brief_id=body.story_brief_id,
+        script_version_id=body.script_version_id,
+        style_bible_version_id=body.style_bible_version_id,
+        title=body.title,
+        scenes_json=json.dumps([s.model_dump() for s in body.scenes]),
+        total_duration_seconds=body.total_duration_seconds,
+        validation_status=body.validation_status,
+        validation_json=body.validation_json,
+        storyboard_json=body.storyboard_json,
+        status=body.status,
+    )
+    rec = get_storyboard_version(sid)
+    return rec
+
+
+@app.get("/api/v1/storyboard-versions", response_model=List[StoryboardVersionOut])
+def list_storyboard_versions_endpoint(
+    project_id: int | None = Query(None),
+    production_id: int | None = Query(None),
+    limit: int = Query(50, ge=1, le=100),
+    offset: int = Query(0, ge=0),
+):
+    """List storyboard versions with optional filters."""
+    return list_storyboard_versions(
+        project_id=project_id,
+        production_id=production_id,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@app.get("/api/v1/storyboard-versions/{sb_id}", response_model=StoryboardVersionOut)
+def get_storyboard_version_endpoint(sb_id: int):
+    """Get a specific storyboard version."""
+    rec = get_storyboard_version(sb_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Storyboard version not found")
+    return rec
+
+
+@app.get("/api/v1/storyboard-versions/current", response_model=StoryboardVersionOut)
+def get_current_storyboard_version_endpoint(project_id: int = Query(...)):
+    """Get the current storyboard version for a project."""
+    rec = get_current_storyboard_version(project_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No current storyboard version found")
+    return rec
+
+
+@app.get("/api/v1/storyboard-versions/approved", response_model=StoryboardVersionOut)
+def get_approved_storyboard_version_endpoint(project_id: int = Query(...)):
+    """Get the approved storyboard version for a project."""
+    rec = get_approved_storyboard_version(project_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="No approved storyboard version found")
+    return rec
+
+
+@app.post("/api/v1/storyboard-versions/{sb_id}/approve")
+def approve_storyboard_version_endpoint(sb_id: int, body: StoryboardApproveRequest):
+    """Approve a specific storyboard version."""
+    rec = get_storyboard_version(sb_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Storyboard version not found")
+
+    # De-approve all other versions for this project
+    with connect() as conn:
+        conn.execute(
+            "UPDATE storyboard_versions SET is_approved = 0 WHERE project_id = ?",
+            (rec["project_id"],),
+        )
+        conn.execute(
+            "UPDATE storyboard_versions SET is_approved = 1 WHERE id = ?",
+            (sb_id,),
+        )
+        conn.commit()
+
+    return {
+        "storyboard_version_id": sb_id,
+        "is_approved": 1,
+        "approved_by": body.approved_by,
+        "message": f"Storyboard version {sb_id} approved",
+    }
+
+
+@app.post("/api/v1/storyboard-versions/{sb_id}/render")
+def render_storyboard_version_endpoint(sb_id: int, body: StoryboardRenderRequest):
+    """Create a render job from an approved storyboard version."""
+    from worker.tasks import render_video
+
+    sb = get_storyboard_version(sb_id)
+    if not sb:
+        raise HTTPException(status_code=404, detail="Storyboard version not found")
+
+    if sb["is_approved"] != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="Storyboard version must be approved before rendering",
+        )
+
+    rid = create_render(
+        production_id=sb["production_id"],
+        composition_id=body.composition_id,
+        output_filename=body.output_filename,
+        max_retries=3,
+        storyboard_version_id=sb_id,
+    )
+
+    # Dispatch the render task with storyboard version ID
+    render_video.delay(rid, storyboard_version_id=sb_id)
+
+    rec = get_render(rid)
+    return rec
+
+
+@app.put("/api/v1/storyboard-versions/{sb_id}", response_model=StoryboardVersionOut)
+def update_storyboard_version_endpoint(sb_id: int, body: StoryboardVersionCreate):
+    """Update a storyboard version (creates new version)."""
+    rec = get_storyboard_version(sb_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Storyboard version not found")
+    update_storyboard_version(
+        sb_id,
+        {
+            "title": body.title,
+            "scenes_json": json.dumps([s.model_dump() for s in body.scenes]),
+            "total_duration_seconds": body.total_duration_seconds,
+            "validation_status": body.validation_status,
+            "validation_json": body.validation_json,
+            "storyboard_json": body.storyboard_json,
+            "status": body.status,
+        },
+    )
+    return get_storyboard_version(sb_id)
 
 
 def _safe_json_loads(text: str, default: Any = None) -> Any:

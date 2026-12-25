@@ -747,17 +747,36 @@ def create_render(
     output_filename: str = "",
     status: str = "queued",
     max_retries: int = 3,
+    storyboard_version_id: int | None = None,
 ) -> int:
     with connect() as conn:
         cur = conn.execute(
             """
-            INSERT INTO renders (production_id, composition_id, output_filename, status, max_retries)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO renders (production_id, storyboard_version_id, composition_id, output_filename, status, max_retries)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
-            (production_id, composition_id, output_filename, status, max_retries),
+            (production_id, storyboard_version_id, composition_id, output_filename, status, max_retries),
         )
         conn.commit()
         return cur.lastrowid
+
+
+def get_render_with_storyboard(render_id: int) -> dict | None:
+    """Get a render record with its associated storyboard version data."""
+    with connect() as conn:
+        row = conn.execute(
+            """
+            SELECT r.*, sv.scenes_json, sv.total_duration_seconds, sv.validation_status,
+                   sv.validation_json, sv.storyboard_json, sv.title AS storyboard_title,
+                   sv.version AS storyboard_version, p.project_id
+            FROM renders r
+            LEFT JOIN storyboard_versions sv ON r.storyboard_version_id = sv.id
+            LEFT JOIN productions p ON r.production_id = p.id
+            WHERE r.id = ?
+            """,
+            (render_id,),
+        ).fetchone()
+        return dict(row) if row else None
 
 
 def get_render(render_id: int) -> dict | None:
@@ -805,6 +824,561 @@ def update_render(
     with connect() as conn:
         cur = conn.execute(
             f"UPDATE renders SET {fields_str}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# =========================================================================
+# Story Brief CRUD (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+def create_story_brief(
+    project_id: int,
+    title: str = "",
+    premise: str = "",
+    audience: str | None = None,
+    platform: str | None = None,
+    target_duration_seconds: int | None = None,
+    aspect_ratio: str | None = None,
+    language: str | None = None,
+    genre: str | None = None,
+    tone: str | None = None,
+    mood: str | None = None,
+    key_message: str | None = None,
+    narration_preferences: str | None = None,
+    dialogue_preferences: str | None = None,
+    user_constraints: str | None = None,
+    production_notes: str | None = None,
+    brief_json: str = "{}",
+    asset_references: str = "[]",
+    status: str = "draft",
+    production_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO story_briefs
+                (project_id, production_id, title, premise, audience, platform,
+                 target_duration_seconds, aspect_ratio, language, genre, tone, mood,
+                 key_message, narration_preferences, dialogue_preferences,
+                 user_constraints, production_notes, brief_json, asset_references,
+                 status, version)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+            """,
+            (
+                project_id, production_id, title, premise, audience, platform,
+                target_duration_seconds, aspect_ratio, language, genre, tone, mood,
+                key_message, narration_preferences, dialogue_preferences,
+                user_constraints, production_notes, brief_json, asset_references,
+                status,
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_story_brief(brief_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM story_briefs WHERE id = ?", (brief_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_story_briefs(
+    project_id: int | None = None,
+    production_id: int | None = None,
+    status: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM story_briefs WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        if status is not None:
+            query += " AND status = ?"
+            params.append(status)
+        query += " ORDER BY created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def update_story_brief(brief_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [brief_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE story_briefs SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# =========================================================================
+# Script Version CRUD (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+def create_script_version(
+    project_id: int,
+    title: str = "",
+    beats_json: str = "[]",
+    narration_json: str = "[]",
+    dialogue_json: str = "[]",
+    total_estimated_seconds: float | None = None,
+    target_duration_seconds: float | None = None,
+    timing_valid: int = 0,
+    script_json: str = "{}",
+    status: str = "draft",
+    production_id: int | None = None,
+    story_brief_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        # Compute next version number for this project
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM script_versions WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        next_version = row["next_version"]
+
+        # Deactivate previous current version for this project
+        conn.execute(
+            "UPDATE script_versions SET is_current = 0 WHERE project_id = ?",
+            (project_id,),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO script_versions
+                (project_id, production_id, story_brief_id, title, version,
+                 is_current, beats_json, narration_json, dialogue_json,
+                 total_estimated_seconds, target_duration_seconds, timing_valid,
+                 script_json, status)
+            VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id, production_id, story_brief_id, title, next_version,
+                beats_json, narration_json, dialogue_json,
+                total_estimated_seconds, target_duration_seconds, timing_valid,
+                script_json, status,
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_script_version(script_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM script_versions WHERE id = ?", (script_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_script_versions(
+    project_id: int | None = None,
+    production_id: int | None = None,
+    story_brief_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM script_versions WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        if story_brief_id is not None:
+            query += " AND story_brief_id = ?"
+            params.append(story_brief_id)
+        query += " ORDER BY version DESC, created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_current_script_version(project_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM script_versions WHERE project_id = ? AND is_current = 1 ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_script_version(script_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [script_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE script_versions SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# =========================================================================
+# Style Bible Version CRUD (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+def create_style_bible_version(
+    project_id: int,
+    title: str = "",
+    style_direction: str | None = None,
+    color_palette_json: str = "[]",
+    typography_json: str = "{}",
+    background_rules_json: str = "{}",
+    lighting_rules_json: str = "{}",
+    composition_rules_json: str = "{}",
+    character_design_rules_json: str = "{}",
+    line_weight_json: str | None = None,
+    shape_language_json: str | None = None,
+    texture_detail_level: str | None = None,
+    motion_transition_json: str = "{}",
+    consistency_rules_json: str = "[]",
+    exclusions_json: str = "[]",
+    reference_asset_ids: str = "[]",
+    bible_json: str = "{}",
+    style_json: str = "{}",
+    is_approved: int = 0,
+    production_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        # Compute next version number for this project
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM style_bible_versions WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        next_version = row["next_version"]
+
+        # Deactivate previous current version for this project
+        conn.execute(
+            "UPDATE style_bible_versions SET is_current = 0 WHERE project_id = ?",
+            (project_id,),
+        )
+        # If this is approved, deactivate other approved versions
+        if is_approved:
+            conn.execute(
+                "UPDATE style_bible_versions SET is_approved = 0 WHERE project_id = ?",
+                (project_id,),
+            )
+        cur = conn.execute(
+            """
+            INSERT INTO style_bible_versions
+                (project_id, production_id, title, version, is_current, is_approved,
+                 style_direction, color_palette_json, typography_json,
+                 background_rules_json, lighting_rules_json, composition_rules_json,
+                 character_design_rules_json, line_weight_json, shape_language_json,
+                 texture_detail_level, motion_transition_json, consistency_rules_json,
+                 exclusions_json, reference_asset_ids, bible_json, style_json)
+            VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id, production_id, title, next_version, is_approved,
+                style_direction, color_palette_json, typography_json,
+                background_rules_json, lighting_rules_json, composition_rules_json,
+                character_design_rules_json, line_weight_json, shape_language_json,
+                texture_detail_level, motion_transition_json, consistency_rules_json,
+                exclusions_json, reference_asset_ids, bible_json, style_json,
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_style_bible_version(bible_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM style_bible_versions WHERE id = ?", (bible_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_style_bible_versions(
+    project_id: int | None = None,
+    production_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM style_bible_versions WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        query += " ORDER BY version DESC, created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_current_style_bible(project_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM style_bible_versions WHERE project_id = ? AND is_current = 1 ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_approved_style_bible(project_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM style_bible_versions WHERE project_id = ? AND is_approved = 1 ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_style_bible_version(bible_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [bible_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE style_bible_versions SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# =========================================================================
+# Character Definition CRUD (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+def create_character_definition(
+    project_id: int,
+    name: str,
+    description: str | None = None,
+    story_role: str | None = None,
+    visual_design_json: str = "{}",
+    silhouette_rules_json: str = "{}",
+    palette_json: str = "[]",
+    clothing_rules_json: str = "{}",
+    accessory_rules_json: str = "[]",
+    expressions_json: str = "[]",
+    poses_json: str = "[]",
+    rig_component_refs: str = "[]",
+    asset_id: int | None = None,
+    status: str = "draft",
+    production_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        # Compute next version number for this project+name
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM character_definitions WHERE project_id = ? AND name = ?",
+            (project_id, name),
+        ).fetchone()
+        next_version = row["next_version"]
+
+        # Deactivate previous current version for this project+name
+        conn.execute(
+            "UPDATE character_definitions SET is_current = 0 WHERE project_id = ? AND name = ?",
+            (project_id, name),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO character_definitions
+                (project_id, production_id, name, description, story_role,
+                 visual_design_json, silhouette_rules_json, palette_json,
+                 clothing_rules_json, accessory_rules_json, expressions_json,
+                 poses_json, rig_component_refs, asset_id, version, is_current, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (
+                project_id, production_id, name, description, story_role,
+                visual_design_json, silhouette_rules_json, palette_json,
+                clothing_rules_json, accessory_rules_json, expressions_json,
+                poses_json, rig_component_refs, asset_id, next_version, status,
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_character_definition(character_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM character_definitions WHERE id = ?", (character_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_character_definitions(
+    project_id: int | None = None,
+    production_id: int | None = None,
+    name: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM character_definitions WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        if name is not None:
+            query += " AND name = ?"
+            params.append(name)
+        query += " ORDER BY name, version DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_current_character(project_id: int, name: str) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM character_definitions WHERE project_id = ? AND name = ? AND is_current = 1 ORDER BY version DESC LIMIT 1",
+            (project_id, name),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_character_definition(character_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [character_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE character_definitions SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            values,
+        )
+        conn.commit()
+        return cur.rowcount > 0
+
+
+# =========================================================================
+# Storyboard Version CRUD (Phase 3 Storytelling Pipeline)
+# =========================================================================
+
+def create_storyboard_version(
+    project_id: int,
+    title: str = "",
+    scenes_json: str = "[]",
+    total_duration_seconds: float | None = None,
+    validation_status: str = "pending",
+    validation_json: str = "{}",
+    storyboard_json: str = "{}",
+    status: str = "draft",
+    production_id: int | None = None,
+    story_brief_id: int | None = None,
+    script_version_id: int | None = None,
+    style_bible_version_id: int | None = None,
+) -> int:
+    with connect() as conn:
+        # Compute next version number for this project
+        row = conn.execute(
+            "SELECT COALESCE(MAX(version), 0) + 1 AS next_version FROM storyboard_versions WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        next_version = row["next_version"]
+
+        # Deactivate previous current version for this project
+        conn.execute(
+            "UPDATE storyboard_versions SET is_current = 0 WHERE project_id = ?",
+            (project_id,),
+        )
+        cur = conn.execute(
+            """
+            INSERT INTO storyboard_versions
+                (project_id, production_id, story_brief_id, script_version_id,
+                 style_bible_version_id, title, version, is_current,
+                 scenes_json, total_duration_seconds, validation_status,
+                 validation_json, storyboard_json, status)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                project_id, production_id, story_brief_id, script_version_id,
+                style_bible_version_id, title, next_version,
+                scenes_json, total_duration_seconds, validation_status,
+                validation_json, storyboard_json, status,
+            ),
+        )
+        conn.commit()
+        return cur.lastrowid
+
+
+def get_storyboard_version(sb_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM storyboard_versions WHERE id = ?", (sb_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_storyboard_versions(
+    project_id: int | None = None,
+    production_id: int | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[dict]:
+    with connect() as conn:
+        query = "SELECT * FROM storyboard_versions WHERE 1=1"
+        params: list = []
+        if project_id is not None:
+            query += " AND project_id = ?"
+            params.append(project_id)
+        if production_id is not None:
+            query += " AND production_id = ?"
+            params.append(production_id)
+        query += " ORDER BY version DESC, created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        rows = conn.execute(query, params).fetchall()
+        return [dict(row) for row in rows]
+
+
+def get_current_storyboard_version(project_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM storyboard_versions WHERE project_id = ? AND is_current = 1 ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_approved_storyboard_version(project_id: int) -> dict | None:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM storyboard_versions WHERE project_id = ? AND is_approved = 1 ORDER BY version DESC LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def update_storyboard_version(sb_id: int, updates: dict) -> bool:
+    if not updates:
+        return False
+    fields = ", ".join(f"{k} = ?" for k in updates)
+    values = list(updates.values()) + [sb_id]
+    with connect() as conn:
+        cur = conn.execute(
+            f"UPDATE storyboard_versions SET {fields}, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
             values,
         )
         conn.commit()
@@ -1014,6 +1588,7 @@ def init_db():
         CREATE TABLE IF NOT EXISTS renders (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             production_id INTEGER,
+            storyboard_version_id INTEGER,
             composition_id TEXT NOT NULL DEFAULT 'DefaultComposition',
             output_filename TEXT NOT NULL DEFAULT '',
             output_path TEXT,
@@ -1030,8 +1605,174 @@ def init_db():
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             completed_at TEXT,
-            FOREIGN KEY(production_id) REFERENCES productions(id)
+            FOREIGN KEY(production_id) REFERENCES productions(id),
+            FOREIGN KEY(storyboard_version_id) REFERENCES storyboard_versions(id)
         );
         CREATE INDEX IF NOT EXISTS idx_renders_production_id ON renders(production_id);
         CREATE INDEX IF NOT EXISTS idx_renders_status ON renders(status);
+        CREATE TABLE IF NOT EXISTS story_briefs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            production_id INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            premise TEXT NOT NULL DEFAULT '',
+            audience TEXT,
+            platform TEXT,
+            target_duration_seconds INTEGER,
+            aspect_ratio TEXT,
+            language TEXT,
+            genre TEXT,
+            tone TEXT,
+            mood TEXT,
+            key_message TEXT,
+            narration_preferences TEXT,
+            dialogue_preferences TEXT,
+            user_constraints TEXT,
+            production_notes TEXT,
+            brief_json TEXT NOT NULL DEFAULT '{}',
+            asset_references TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'draft',
+            version INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(production_id) REFERENCES productions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_story_briefs_project_id ON story_briefs(project_id);
+        CREATE INDEX IF NOT EXISTS idx_story_briefs_production_id ON story_briefs(production_id);
+        CREATE INDEX IF NOT EXISTS idx_story_briefs_status ON story_briefs(status);
+        CREATE TABLE IF NOT EXISTS script_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            production_id INTEGER,
+            story_brief_id INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            beats_json TEXT NOT NULL DEFAULT '[]',
+            narration_json TEXT NOT NULL DEFAULT '[]',
+            dialogue_json TEXT NOT NULL DEFAULT '[]',
+            total_estimated_seconds REAL,
+            target_duration_seconds REAL,
+            timing_valid INTEGER NOT NULL DEFAULT 0,
+            script_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'draft',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(production_id) REFERENCES productions(id),
+            FOREIGN KEY(story_brief_id) REFERENCES story_briefs(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_script_versions_project_id ON script_versions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_script_versions_production_id ON script_versions(production_id);
+        CREATE INDEX IF NOT EXISTS idx_script_versions_story_brief_id ON script_versions(story_brief_id);
+        CREATE INDEX IF NOT EXISTS idx_script_versions_is_current ON script_versions(is_current);
+        CREATE TABLE IF NOT EXISTS style_bible_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            production_id INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            is_approved INTEGER NOT NULL DEFAULT 0,
+            approved_version INTEGER,
+            style_direction TEXT,
+            color_palette_json TEXT NOT NULL DEFAULT '[]',
+            typography_json TEXT NOT NULL DEFAULT '{}',
+            background_rules_json TEXT NOT NULL DEFAULT '{}',
+            lighting_rules_json TEXT NOT NULL DEFAULT '{}',
+            composition_rules_json TEXT NOT NULL DEFAULT '{}',
+            character_design_rules_json TEXT NOT NULL DEFAULT '{}',
+            line_weight_json TEXT,
+            shape_language_json TEXT,
+            texture_detail_level TEXT,
+            motion_transition_json TEXT NOT NULL DEFAULT '{}',
+            consistency_rules_json TEXT NOT NULL DEFAULT '[]',
+            exclusions_json TEXT NOT NULL DEFAULT '[]',
+            reference_asset_ids TEXT NOT NULL DEFAULT '[]',
+            bible_json TEXT NOT NULL DEFAULT '{}',
+            style_json TEXT NOT NULL DEFAULT '{}',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(production_id) REFERENCES productions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_style_bible_versions_project_id ON style_bible_versions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_style_bible_versions_production_id ON style_bible_versions(production_id);
+        CREATE INDEX IF NOT EXISTS idx_style_bible_versions_is_current ON style_bible_versions(is_current);
+        CREATE INDEX IF NOT EXISTS idx_style_bible_versions_is_approved ON style_bible_versions(is_approved);
+        CREATE TABLE IF NOT EXISTS character_definitions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            production_id INTEGER,
+            name TEXT NOT NULL,
+            description TEXT,
+            story_role TEXT,
+            visual_design_json TEXT NOT NULL DEFAULT '{}',
+            silhouette_rules_json TEXT NOT NULL DEFAULT '{}',
+            palette_json TEXT NOT NULL DEFAULT '[]',
+            clothing_rules_json TEXT NOT NULL DEFAULT '{}',
+            accessory_rules_json TEXT NOT NULL DEFAULT '[]',
+            expressions_json TEXT NOT NULL DEFAULT '[]',
+            poses_json TEXT NOT NULL DEFAULT '[]',
+            rig_component_refs TEXT NOT NULL DEFAULT '[]',
+            asset_id INTEGER,
+            version INTEGER NOT NULL DEFAULT 1,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            is_approved INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'draft',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(production_id) REFERENCES productions(id),
+            FOREIGN KEY(asset_id) REFERENCES media_assets(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_character_definitions_project_id ON character_definitions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_character_definitions_production_id ON character_definitions(production_id);
+        CREATE INDEX IF NOT EXISTS idx_character_definitions_asset_id ON character_definitions(asset_id);
+        CREATE INDEX IF NOT EXISTS idx_character_definitions_is_current ON character_definitions(is_current);
+        CREATE INDEX IF NOT EXISTS idx_character_definitions_is_approved ON character_definitions(is_approved);
+        CREATE TABLE IF NOT EXISTS storyboard_versions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            project_id INTEGER NOT NULL,
+            production_id INTEGER,
+            story_brief_id INTEGER,
+            script_version_id INTEGER,
+            style_bible_version_id INTEGER,
+            title TEXT NOT NULL DEFAULT '',
+            version INTEGER NOT NULL DEFAULT 1,
+            is_current INTEGER NOT NULL DEFAULT 0,
+            is_approved INTEGER NOT NULL DEFAULT 0,
+            approved_version INTEGER,
+            scenes_json TEXT NOT NULL DEFAULT '[]',
+            total_duration_seconds REAL,
+            validation_status TEXT NOT NULL DEFAULT 'pending',
+            validation_json TEXT NOT NULL DEFAULT '{}',
+            storyboard_json TEXT NOT NULL DEFAULT '{}',
+            status TEXT NOT NULL DEFAULT 'draft',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY(project_id) REFERENCES projects(id),
+            FOREIGN KEY(production_id) REFERENCES productions(id),
+            FOREIGN KEY(story_brief_id) REFERENCES story_briefs(id),
+            FOREIGN KEY(script_version_id) REFERENCES script_versions(id),
+            FOREIGN KEY(style_bible_version_id) REFERENCES style_bible_versions(id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_project_id ON storyboard_versions(project_id);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_production_id ON storyboard_versions(production_id);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_story_brief_id ON storyboard_versions(story_brief_id);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_script_version_id ON storyboard_versions(script_version_id);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_style_bible_version_id ON storyboard_versions(style_bible_version_id);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_is_current ON storyboard_versions(is_current);
+        CREATE INDEX IF NOT EXISTS idx_storyboard_versions_is_approved ON storyboard_versions(is_approved);
         ''')
+        # Add storyboard_version_id column to existing renders table if missing
+        existing_columns = {r[1] for r in conn.execute("PRAGMA table_info(renders)").fetchall()}
+        if "storyboard_version_id" not in existing_columns:
+            conn.execute(
+                "ALTER TABLE renders ADD COLUMN storyboard_version_id INTEGER"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_renders_storyboard_version_id ON renders(storyboard_version_id)"
+            )
+            conn.commit()

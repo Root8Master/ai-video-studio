@@ -470,17 +470,27 @@ def _is_safe_output_filename(filename: str) -> bool:
     return True
 
 
-@celery.task(name="studio.render.render_video")
-def render_video(render_id: int):
+@celery.task(name="studio.render.render_video", bind=True, max_retries=3)
+def render_video(
+    self,
+    render_id: int,
+    storyboard_version_id: int | None = None,
+):
     """Render a video using Remotion + Chromium.
 
     Runs the Remotion CLI to render a composition to MP4, then validates
     the output with ffprobe and updates the render record.
+
+    If storyboard_version_id is provided, renders the StoryboardComposition
+    with the storyboard's scene data passed via --props JSON file.
+    Otherwise renders DefaultComposition (Phase 2 baseline).
     """
     from backend.db import (
         get_render,
+        get_render_with_storyboard,
         update_render,
         connect,
+        get_storyboard_version,
     )
     import json
     import subprocess
@@ -491,7 +501,7 @@ def render_video(render_id: int):
     RENDERS_ROOT = Path(os.getenv("MEDIA_ROOT", "/app/data/media")) / "renders"
 
     try:
-        render = get_render(render_id)
+        render = get_render_with_storyboard(render_id)
         if not render:
             raise RuntimeError(f"Render {render_id} not found")
 
@@ -506,17 +516,57 @@ def render_video(render_id: int):
 
         output_path = RENDERS_ROOT / output_filename
 
-        # Build the Remotion render command
-        entry_point = RENDERER_DIR / "src" / "index.ts"
+        # Determine composition and entry point
+        is_storyboard = storyboard_version_id is not None
+        if not is_storyboard:
+            entry_point = RENDERER_DIR / "src" / "index.ts"
+            comp_id = render["composition_id"]
+        else:
+            entry_point = RENDERER_DIR / "src" / "StoryboardComposition.tsx"
+            comp_id = "StoryboardComposition"
+            sb = get_storyboard_version(storyboard_version_id)
+            if not sb:
+                raise RuntimeError(
+                    f"Storyboard version {storyboard_version_id} not found"
+                )
+
+            if sb["is_approved"] != 1:
+                raise RuntimeError(
+                    f"Storyboard version {storyboard_version_id} is not approved"
+                )
+
+            scenes_json = sb["scenes_json"] or "[]"
+            try:
+                scenes = json.loads(scenes_json)
+            except json.JSONDecodeError as e:
+                raise RuntimeError(
+                    f"Invalid scenes JSON in storyboard: {e}"
+                )
+
+            if not scenes:
+                raise RuntimeError(
+                    f"Storyboard version {storyboard_version_id} has no scenes"
+                )
+
+            # Write scenes JSON to renderer/src for import by StoryboardComposition.tsx
+            scenes_json_str = json.dumps(scenes)
+            scenes_ts_content = f"""export const scenes = {scenes_json_str};
+export const fps = 30;
+"""
+            scenes_ts_file = RENDERER_DIR / "src" / "render_scenes.ts"
+            with open(scenes_ts_file, "w") as f:
+                f.write(scenes_ts_content)
+
         if not entry_point.exists():
             raise RuntimeError(f"Remotion entry point not found: {entry_point}")
 
+        # Build the Remotion render command
         cmd = [
             "npx",
             "remotion",
             "render",
             str(entry_point),
-            render["composition_id"],
+            comp_id,
             str(output_path),
         ]
 
@@ -601,6 +651,15 @@ def render_video(render_id: int):
             raw_fields=["completed_at = CURRENT_TIMESTAMP"],
         )
 
+        # Clean up temporary scenes JSON file
+        if is_storyboard:
+            scenes_json_file = RENDERER_DIR / "src" / "render_scenes.json"
+            if scenes_json_file.exists():
+                try:
+                    scenes_json_file.unlink()
+                except OSError:
+                    pass
+
         return {
             "status": "completed",
             "render_id": render_id,
@@ -609,36 +668,39 @@ def render_video(render_id: int):
         }
 
     except subprocess.TimeoutExpired:
-        update_render(
-            render_id,
-            {
-                "status": "failed",
-                "error_message": "Render timed out after 10 minutes",
-            },
-            raw_fields=["completed_at = CURRENT_TIMESTAMP"],
-        )
-        raise
-    except Exception as e:
-        # Increment retry count
-        with connect() as conn:
-            row = conn.execute(
-                "SELECT retry_count, max_retries FROM renders WHERE id = ?",
-                (render_id,),
-            ).fetchone()
-            if row:
-                retry_count = (row["retry_count"] or 0) + 1
-                max_retries = row["max_retries"] or 3
-                new_status = "failed" if retry_count >= max_retries else "queued"
+        retry_count = self.request.retries + 1
+        if retry_count >= self.max_retries:
+            with connect() as conn:
                 conn.execute(
                     """
-                    UPDATE renders SET status = ?, retry_count = ?,
+                    UPDATE renders SET status = 'failed', retry_count = ?,
                     error_message = ?, updated_at = CURRENT_TIMESTAMP
                     WHERE id = ?
                     """,
-                    (new_status, retry_count, str(e), render_id),
+                    (retry_count, "Render timed out after 10 minutes", render_id),
                 )
                 conn.commit()
-        raise
+        else:
+            raise self.retry(exc=subprocess.TimeoutExpired(), countdown=5 * retry_count)
+    except Exception as e:
+        # Use Celery's built-in retry mechanism
+        retry_count = self.request.retries + 1
+        max_retries = self.max_retries
+        if retry_count >= max_retries:
+            # All retries exhausted — mark as failed
+            with connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE renders SET status = 'failed', retry_count = ?,
+                    error_message = ?, updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (retry_count, str(e), render_id),
+                )
+                conn.commit()
+        else:
+            # Retry via Celery
+            raise self.retry(exc=e, countdown=5 * retry_count)
 
 
 # =========================================================================
