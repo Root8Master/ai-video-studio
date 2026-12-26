@@ -6,11 +6,15 @@ import { useState } from "react";
 const API = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
 
 const navItems = [
-  { href: "/", label: "Media Library", icon: "📁" },
+  { href: "/", label: "Dashboard", icon: "🏠" },
   { href: "/brief", label: "Creative Brief", icon: "📝" },
-  { href: "/analysis", label: "Media Analysis", icon: "🔍" },
-  { href: "/concepts", label: "Creative Concepts", icon: "💡" },
-  { href: "/storyboard", label: "Storyboard Editor", icon: "🎬" },
+  { href: "/scripts", label: "Script Editor", icon: "📜" },
+  { href: "/style-bible", label: "Style Bible", icon: "🎨" },
+  { href: "/characters", label: "Characters", icon: "🎭" },
+  { href: "/storyboard", label: "Storyboard", icon: "🎬" },
+  { href: "/renders", label: "Render Studio", icon: "🎞️" },
+  { href: "/media", label: "Media Library", icon: "📁" },
+  { href: "/productions", label: "Productions", icon: "🏭" },
 ];
 
 export default function ClientLayout({ children }: { children: ReactNode }) {
@@ -84,7 +88,7 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
                   color: active ? "#9fe3bd" : "#91a4c7",
                   cursor: "pointer",
                   textAlign: "left",
-                  fontSize: 14,
+                  fontSize: 13,
                   display: "flex",
                   alignItems: "center",
                   gap: open ? 10 : 0,

@@ -300,11 +300,14 @@ class RenderOut(BaseModel):
 # Story Brief Schemas (Phase 3 Storytelling Pipeline)
 # =========================================================================
 
+from pydantic import field_validator, model_validator
+
+
 class StoryBriefCreate(BaseModel):
     project_id: int
     production_id: int | None = None
-    title: str = Field(default="", max_length=200)
-    premise: str = Field(default="", max_length=2000)
+    title: str = Field(default="", max_length=200, min_length=1)
+    premise: str = Field(default="", max_length=2000, min_length=1)
     audience: str | None = None
     platform: str | None = None
     target_duration_seconds: int | None = Field(default=None, ge=1, le=3600)
@@ -321,6 +324,14 @@ class StoryBriefCreate(BaseModel):
     brief_json: str = Field(default="{}")
     asset_references: str = Field(default="[]")
     status: str = Field(default="draft", max_length=50)
+
+    @field_validator("title", "premise")
+    @classmethod
+    def validate_not_whitespace_only(cls, v: str) -> str:
+        """Strip whitespace and reject empty or whitespace-only values."""
+        if v is None or v.strip() == "":
+            raise ValueError("must not be empty or whitespace-only")
+        return v.strip()
 
 
 class StoryBriefOut(BaseModel):
@@ -363,19 +374,41 @@ class ScriptBeat(BaseModel):
     emotional_intent: str | None = None
     transition_intent: str | None = None
 
+    @field_validator("beat")
+    @classmethod
+    def validate_beat_not_empty(cls, v: str) -> str:
+        """Reject empty or whitespace-only beat names."""
+        if v is None or v.strip() == "":
+            raise ValueError("beat must not be empty or whitespace-only")
+        return v.strip()
+
 
 class ScriptVersionCreate(BaseModel):
     project_id: int
     production_id: int | None = None
     story_brief_id: int | None = None
     title: str = Field(default="", max_length=200)
-    beats: list[ScriptBeat] = Field(default_factory=list)
+    beats: list[ScriptBeat] = Field(default_factory=list, min_length=1)
     narration_segments: list[dict] = Field(default_factory=list)
     dialogue_segments: list[dict] = Field(default_factory=list)
     total_estimated_seconds: float | None = Field(default=None, ge=0)
     target_duration_seconds: float | None = Field(default=None, ge=0)
     script_json: str = Field(default="{}")
     status: str = Field(default="draft", max_length=50)
+
+    @model_validator(mode="after")
+    def validate_beat_timing(self) -> "ScriptVersionCreate":
+        """Reject invalid or inconsistent beat timing."""
+        if self.target_duration_seconds is not None:
+            total_beat_duration = sum(
+                b.duration_seconds or 0 for b in self.beats if b.duration_seconds
+            )
+            if total_beat_duration > self.target_duration_seconds:
+                raise ValueError(
+                    f"Total beat duration ({total_beat_duration}s) exceeds "
+                    f"target duration ({self.target_duration_seconds}s)"
+                )
+        return self
 
 
 class ScriptVersionOut(BaseModel):
