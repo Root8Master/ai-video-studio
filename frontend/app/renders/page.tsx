@@ -42,6 +42,23 @@ export default function RendersPage() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Read projectId from URL on mount
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const pid = urlParams.get("projectId");
+    if (pid) {
+      const pidNum = parseInt(pid, 10);
+      if (!isNaN(pidNum)) {
+        setProjectId(pidNum);
+        loadRenders(pidNum);
+      }
+    }
+  }, []);
+
   const loadRenders = useCallback(async (projectId: number) => {
     try {
       setLoading(true);
@@ -77,9 +94,20 @@ export default function RendersPage() {
 
   const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pid = parseInt(e.target.value, 10);
-    setProjectId(pid);
-    setRenders([]);
-    if (pid) loadRenders(pid);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+      setRenders([]);
+    } else {
+      setProjectId(pid);
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+      setRenders([]);
+      loadRenders(pid);
+    }
   };
 
   return (

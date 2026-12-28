@@ -21,6 +21,22 @@ const api = {
   renderApi,
 };
 
+function getStageNames(value: unknown): string[] {
+  if (!value) return [];
+
+  try {
+    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return [];
+    }
+
+    return Object.keys(parsed as Record<string, unknown>);
+  } catch {
+    return [];
+  }
+}
+
 export default function DashboardPage() {
   const [productions, setProductions] = useState<Production[]>([]);
   const [renders, setRenders] = useState<any[]>([]);
@@ -153,14 +169,23 @@ export default function DashboardPage() {
                   </div>
                   <div style={{fontSize: 12, color: "#91a4c7", marginBottom: 8}}>{p.description || "No description"}</div>
                   <div style={{display: "flex", gap: 8, marginBottom: 8}}>
-                    {p.stage_versions ? JSON.parse(p.stage_versions || "{}") : {}} && (
+                    {getStageNames(p.stage_versions).length > 0 && (
                       <div style={{fontSize: 10, color: "#8a94a6"}}>
-                        {Object.keys(JSON.parse(p.stage_versions || "{}")).map((stage) => (
-                          <span key={stage} style={{fontSize: 10, color: stageColor(stage), fontWeight: 500, marginRight: 6}}>
+                        {getStageNames(p.stage_versions).map((stage) => (
+                          <span
+                            key={stage}
+                            style={{
+                              fontSize: 10,
+                              color: stageColor(stage),
+                              fontWeight: 500,
+                              marginRight: 6,
+                            }}
+                          >
                             {stage.charAt(0).toUpperCase() + stage.slice(1).toLowerCase()}
                           </span>
                         ))}
                       </div>
+                    )}
                   </div>
                   <div style={{fontSize: 11, color: "#91a4c7"}}>{new Date(p.created_at).toLocaleDateString()}</div>
                 </div>

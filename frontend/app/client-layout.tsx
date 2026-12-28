@@ -1,7 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
-import { useState } from "react";
+import { useState, useEffect, useCallback } from "react";
 
 const API = process.env.NEXT_PUBLIC_API_BASE || "http://127.0.0.1:8000";
 
@@ -20,9 +20,51 @@ const navItems = [
 export default function ClientLayout({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [current, setCurrent] = useState(window.location.pathname);
+  const [projectId, setProjectId] = useState<number | null>(null);
+  const [projects, setProjects] = useState<{ id: number; name: string }[]>([]);
+  const [loading, setLoading] = useState(false);
+
+  // Load projects on mount
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      try {
+        setLoading(true);
+        const res = await fetch(`${API}/api/v1/projects`);
+        if (!res.ok) throw new Error("Failed to load projects");
+        const data = await res.json();
+        if (mounted) setProjects(data);
+      } catch (e) {
+        console.error("Failed to load projects:", e);
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
+    const pid = parseInt(e.target.value, 10);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      // Remove projectId from URL
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+    } else {
+      setProjectId(pid);
+      // Add projectId to URL without reloading
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+    }
+  };
 
   return (
-    <div style={{display: "flex"}}>
+    <div style={{ display: "flex" }}>
       <nav
         style={{
           position: "fixed",
@@ -47,11 +89,41 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
             borderBottom: "1px solid #26334d",
           }}
         >
-          <span style={{fontSize: 24}}>🎬</span>
+          <span style={{ fontSize: 24 }}>🎬</span>
           {open && (
-            <span style={{fontWeight: 700, color: "#f4f6fb", fontSize: 16}}>AI Video Studio</span>
+            <span style={{ fontWeight: 700, color: "#f4f6fb", fontSize: 16 }}>
+              AI Video Studio
+            </span>
           )}
         </div>
+
+        {/* Project Selector */}
+        {projectId !== null && (
+          <div style={{ padding: 12, borderBottom: "1px solid #26334d" }}>
+            <div style={{ fontSize: 11, color: "#91a4c7", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 8 }}>
+              Project
+            </div>
+            <select
+              value={projectId || ""}
+              onChange={handleProjectChange}
+              style={{
+                width: "100%",
+                padding: 8,
+                background: "#111a2d",
+                border: "1px solid #34435f",
+                borderRadius: 6,
+                color: "#f4f6fb",
+                fontSize: 12,
+              }}
+            >
+              <option value="">Select a project</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>{p.name}</option>
+              ))}
+            </select>
+          </div>
+        )}
+
         <button
           onClick={() => setOpen(!open)}
           style={{
@@ -68,7 +140,7 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
         >
           {open ? "✕" : "☰"}
         </button>
-        <div style={{flex: 1, padding: 12, overflowY: "auto"}}>
+        <div style={{ flex: 1, padding: 12, overflowY: "auto" }}>
           {navItems.map((item) => {
             const active = current === item.href;
             return (
@@ -95,13 +167,21 @@ export default function ClientLayout({ children }: { children: ReactNode }) {
                   justifyContent: open ? "flex-start" : "center",
                 }}
               >
-                <span style={{fontSize: 20, minWidth: open ? 28 : 0, textAlign: open ? "left" : "center"}}>{item.icon}</span>
+                <span
+                  style={{
+                    fontSize: 20,
+                    minWidth: open ? 28 : 0,
+                    textAlign: open ? "left" : "center",
+                  }}
+                >
+                  {item.icon}
+                </span>
                 {open && <span>{item.label}</span>}
               </button>
             );
           })}
         </div>
-        <div style={{padding: 12, borderTop: "1px solid #26334d"}}>
+        <div style={{ padding: 12, borderTop: "1px solid #26334d" }}>
           <button
             onClick={() => setOpen(!open)}
             style={{

@@ -54,6 +54,23 @@ export default function BriefPage() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Read projectId from URL on mount
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const pid = urlParams.get("projectId");
+    if (pid) {
+      const pidNum = parseInt(pid, 10);
+      if (!isNaN(pidNum)) {
+        setProjectId(pidNum);
+        loadBrief(pidNum);
+      }
+    }
+  }, []);
+
   const loadBrief = useCallback(async (pid: number) => {
     try {
       setLoading(true);
@@ -86,28 +103,58 @@ export default function BriefPage() {
 
   const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pid = parseInt(e.target.value, 10);
-    setProjectId(pid);
-    setBrief(null);
-    setTitle("");
-    setPremise("");
-    setAudience("");
-    setPlatform("");
-    setTargetDurationSeconds(null);
-    setAspectRatio("");
-    setLanguage("");
-    setGenre("");
-    setTone("");
-    setMood("");
-    setKeyMessage("");
-    setNarrationPreferences("");
-    setDialoguePreferences("");
-    setUserConstraints("");
-    setProductionNotes("");
-    setStatus("draft");
-    setError(null);
-    setSuccess(null);
-    setAnalysis(null);
-    if (pid) loadBrief(pid);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+      setBrief(null);
+      setTitle("");
+      setPremise("");
+      setAudience("");
+      setPlatform("");
+      setTargetDurationSeconds(null);
+      setAspectRatio("");
+      setLanguage("");
+      setGenre("");
+      setTone("");
+      setMood("");
+      setKeyMessage("");
+      setNarrationPreferences("");
+      setDialoguePreferences("");
+      setUserConstraints("");
+      setProductionNotes("");
+      setStatus("draft");
+      setError(null);
+      setSuccess(null);
+      setAnalysis(null);
+    } else {
+      setProjectId(pid);
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+      setBrief(null);
+      setTitle("");
+      setPremise("");
+      setAudience("");
+      setPlatform("");
+      setTargetDurationSeconds(null);
+      setAspectRatio("");
+      setLanguage("");
+      setGenre("");
+      setTone("");
+      setMood("");
+      setKeyMessage("");
+      setNarrationPreferences("");
+      setDialoguePreferences("");
+      setUserConstraints("");
+      setProductionNotes("");
+      setStatus("draft");
+      setError(null);
+      setSuccess(null);
+      setAnalysis(null);
+      loadBrief(pid);
+    }
   };
 
   const createBrief = async () => {

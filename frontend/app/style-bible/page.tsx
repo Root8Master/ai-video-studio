@@ -56,6 +56,23 @@ export default function StyleBiblePage() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Read projectId from URL on mount
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const pid = urlParams.get("projectId");
+    if (pid) {
+      const pidNum = parseInt(pid, 10);
+      if (!isNaN(pidNum)) {
+        setProjectId(pidNum);
+        listStyles(pidNum);
+      }
+    }
+  }, []);
+
   const listStyles = useCallback(async (pid: number) => {
     try {
       setLoading(true);
@@ -102,30 +119,62 @@ export default function StyleBiblePage() {
 
   const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pid = parseInt(e.target.value, 10);
-    setProjectId(pid);
-    setStyles([]);
-    setCurrentStyle(null);
-    setTitle("");
-    setStyleDirection("");
-    setColorPalette(["#FF5733", "#333333"]);
-    setTypography({});
-    setBackgroundRules({});
-    setLightingRules({});
-    setCompositionRules({});
-    setCharacterDesignRules({});
-    setLineWeight("");
-    setShapeLanguage("");
-    setTextureDetailLevel("");
-    setMotionTransition({});
-    setConsistencyRules([""]);
-    setExclusions([""]);
-    setReferenceAssetIds("");
-    setBibleJson("{}");
-    setStyleJson("{}");
-    setIsApproved(false);
-    setError(null);
-    setSuccess(null);
-    if (pid) listStyles(pid);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+      setStyles([]);
+      setCurrentStyle(null);
+      setTitle("");
+      setStyleDirection("");
+      setColorPalette(["#FF5733", "#333333"]);
+      setTypography({});
+      setBackgroundRules({});
+      setLightingRules({});
+      setCompositionRules({});
+      setCharacterDesignRules({});
+      setLineWeight("");
+      setShapeLanguage("");
+      setTextureDetailLevel("");
+      setMotionTransition({});
+      setConsistencyRules([""]);
+      setExclusions([""]);
+      setReferenceAssetIds("");
+      setBibleJson("{}");
+      setStyleJson("{}");
+      setIsApproved(false);
+      setError(null);
+      setSuccess(null);
+    } else {
+      setProjectId(pid);
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+      setStyles([]);
+      setCurrentStyle(null);
+      setTitle("");
+      setStyleDirection("");
+      setColorPalette(["#FF5733", "#333333"]);
+      setTypography({});
+      setBackgroundRules({});
+      setLightingRules({});
+      setCompositionRules({});
+      setCharacterDesignRules({});
+      setLineWeight("");
+      setShapeLanguage("");
+      setTextureDetailLevel("");
+      setMotionTransition({});
+      setConsistencyRules([""]);
+      setExclusions([""]);
+      setReferenceAssetIds("");
+      setBibleJson("{}");
+      setStyleJson("{}");
+      setIsApproved(false);
+      setError(null);
+      setSuccess(null);
+      listStyles(pid);
+    }
   };
 
   const handleColorChange = (idx: number, e: any) => {

@@ -46,6 +46,23 @@ export default function ScriptPage() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Read projectId from URL on mount
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const pid = urlParams.get("projectId");
+    if (pid) {
+      const pidNum = parseInt(pid, 10);
+      if (!isNaN(pidNum)) {
+        setProjectId(pidNum);
+        loadScripts(pidNum);
+      }
+    }
+  }, []);
+
   const loadScripts = useCallback(async (pid: number) => {
     try {
       setLoading(true);
@@ -82,20 +99,42 @@ export default function ScriptPage() {
 
   const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pid = parseInt(e.target.value, 10);
-    setProjectId(pid);
-    setScripts([]);
-    setCurrentScript(null);
-    setTitle("");
-    setBeats([]);
-    setNarrationSegments([]);
-    setDialogueSegments([]);
-    setTotalEstimatedSeconds(null);
-    setTargetDurationSeconds(null);
-    setScriptJson("");
-    setStatus("draft");
-    setError(null);
-    setSuccess(null);
-    if (pid) loadScripts(pid);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+      setScripts([]);
+      setCurrentScript(null);
+      setTitle("");
+      setBeats([]);
+      setNarrationSegments([]);
+      setDialogueSegments([]);
+      setTotalEstimatedSeconds(null);
+      setTargetDurationSeconds(null);
+      setScriptJson("");
+      setStatus("draft");
+      setError(null);
+      setSuccess(null);
+    } else {
+      setProjectId(pid);
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+      setScripts([]);
+      setCurrentScript(null);
+      setTitle("");
+      setBeats([]);
+      setNarrationSegments([]);
+      setDialogueSegments([]);
+      setTotalEstimatedSeconds(null);
+      setTargetDurationSeconds(null);
+      setScriptJson("");
+      setStatus("draft");
+      setError(null);
+      setSuccess(null);
+      loadScripts(pid);
+    }
   };
 
   const addBeat = () => {

@@ -55,6 +55,23 @@ export default function ProductionsPage() {
     }
   }, []);
 
+  useEffect(() => {
+    void loadProjects();
+  }, [loadProjects]);
+
+  // Read projectId from URL on mount
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const pid = urlParams.get("projectId");
+    if (pid) {
+      const pidNum = parseInt(pid, 10);
+      if (!isNaN(pidNum)) {
+        setProjectId(pidNum);
+        loadProductions(pidNum);
+      }
+    }
+  }, []);
+
   const loadProductions = useCallback(async (projectId: number) => {
     try {
       setLoading(true);
@@ -106,9 +123,20 @@ export default function ProductionsPage() {
 
   const handleProjectChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
     const pid = parseInt(e.target.value, 10);
-    setProjectId(pid);
-    setProductions([]);
-    if (pid) loadProductions(pid);
+    if (isNaN(pid)) {
+      setProjectId(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete("projectId");
+      window.history.replaceState({}, "", url.toString());
+      setProductions([]);
+    } else {
+      setProjectId(pid);
+      const url = new URL(window.location.href);
+      url.searchParams.set("projectId", pid.toString());
+      window.history.replaceState({}, "", url.toString());
+      setProductions([]);
+      loadProductions(pid);
+    }
   };
 
   return (
