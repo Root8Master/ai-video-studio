@@ -6,6 +6,7 @@ import uuid
 from pathlib import Path
 from typing import Any, List
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Query
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from backend.db import (
     connect,
@@ -169,6 +170,18 @@ ALLOWED_MIME_TYPES = {
 MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024  # 2 GB
 
 app = FastAPI(title="AI Video Studio API", version=APP_VERSION)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
 
 
 @app.on_event("startup")
@@ -1157,6 +1170,54 @@ def update_render_endpoint(render_id: int, body: RenderCreate):
         },
     )
     return get_render(render_id)
+
+
+@app.get("/api/v1/renders/{render_id}/file")
+def download_render_endpoint(render_id: int):
+    """Download a completed render MP4 file securely.
+
+    Resolves the output path from the render database record and serves
+    the file with the correct MIME type and Content-Disposition header.
+    Rejects path traversal attempts and only serves files within the
+    configured media renders directory.
+    """
+    rec = get_render(render_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Render not found")
+
+    if rec["status"] != "completed":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Render not completed (status: {rec['status']})",
+        )
+
+    output_filename = rec["output_filename"]
+    if not output_filename:
+        raise HTTPException(status_code=404, detail="No output filename on render record")
+
+    # Path traversal protection: only allow basename (no directory separators)
+    import os as _os
+    if "/" in output_filename or "\\" in output_filename or output_filename != _os.path.basename(output_filename):
+        raise HTTPException(status_code=400, detail="Invalid output filename")
+
+    # Resolve the file path within the renders directory
+    render_path = MEDIA_ROOT / "renders" / output_filename
+    if not render_path.exists():
+        raise HTTPException(status_code=404, detail="Render file not found on disk")
+
+    # Resolve to absolute path and verify it's still within renders dir
+    resolved = render_path.resolve()
+    renders_root = MEDIA_ROOT.resolve() / "renders"
+    try:
+        resolved.relative_to(renders_root)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid file path")
+
+    return FileResponse(
+        path=str(resolved),
+        filename=output_filename,
+        media_type="video/mp4",
+    )
 
 
 # =========================================================================
