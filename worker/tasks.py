@@ -1,4 +1,6 @@
 import hashlib
+import shutil
+import tempfile
 import subprocess
 import json
 import os
@@ -14,6 +16,7 @@ from worker.celery_app import celery
 sys.path.insert(0, "/app")
 
 from backend.db import (
+    get_media_asset,
     connect,
     update_media_asset,
     update_media_processing_job,
@@ -518,57 +521,47 @@ def render_video(
 
         # Determine composition and entry point
         is_storyboard = storyboard_version_id is not None
-        if not is_storyboard:
-            entry_point = RENDERER_DIR / "src" / "index.ts"
-            comp_id = render["composition_id"]
-        else:
-            entry_point = RENDERER_DIR / "src" / "StoryboardComposition.tsx"
-            comp_id = "StoryboardComposition"
+        entry_point = RENDERER_DIR / "src" / "index.ts"
+        comp_id = "StoryboardComposition" if is_storyboard else render["composition_id"]
+        work_dir = Path(tempfile.mkdtemp(prefix=f"render-{render_id}-"))
+        extra_args = []
+
+        if is_storyboard:
             sb = get_storyboard_version(storyboard_version_id)
             if not sb:
-                raise RuntimeError(
-                    f"Storyboard version {storyboard_version_id} not found"
-                )
-
+                raise RuntimeError(f"Storyboard version {storyboard_version_id} not found")
             if sb["is_approved"] != 1:
-                raise RuntimeError(
-                    f"Storyboard version {storyboard_version_id} is not approved"
-                )
-
-            scenes_json = sb["scenes_json"] or "[]"
-            try:
-                scenes = json.loads(scenes_json)
-            except json.JSONDecodeError as e:
-                raise RuntimeError(
-                    f"Invalid scenes JSON in storyboard: {e}"
-                )
-
+                raise RuntimeError(f"Storyboard version {storyboard_version_id} is not approved")
+            scenes = json.loads(sb["scenes_json"] or "[]")
             if not scenes:
-                raise RuntimeError(
-                    f"Storyboard version {storyboard_version_id} has no scenes"
-                )
+                raise RuntimeError(f"Storyboard version {storyboard_version_id} has no scenes")
 
-            # Write scenes JSON to renderer/src for import by StoryboardComposition.tsx
-            scenes_json_str = json.dumps(scenes)
-            scenes_ts_content = f"""export const scenes = {scenes_json_str};
-export const fps = 30;
-"""
-            scenes_ts_file = RENDERER_DIR / "src" / "render_scenes.ts"
-            with open(scenes_ts_file, "w") as f:
-                f.write(scenes_ts_content)
+            # background_ref = media asset id. Copy image into a per-render public dir.
+            public_dir = work_dir / "public"
+            public_dir.mkdir()
+            for i, scene in enumerate(scenes):
+                scene.pop("image", None)
+                asset = get_media_asset(scene["background_ref"]) if scene.get("background_ref") else None
+                if asset and asset["mime_type"].startswith("image/"):
+                    source = Path(os.getenv("MEDIA_ROOT", "/app/data/media")) / "uploads" / asset["filename"]
+                    if not source.exists():
+                        raise RuntimeError(f"Image file missing for asset {asset['id']}: {source}")
+                    scene["image"] = f"{i}{source.suffix}"
+                    shutil.copy(source, public_dir / scene["image"])
+
+            props_file = work_dir / "props.json"
+            props_file.write_text(json.dumps({"scenes": scenes}))
+            extra_args = [f"--props={props_file}", f"--public-dir={public_dir}"]
+
+        browser = os.getenv("CHROMIUM_EXECUTABLE_PATH")
+        if browser:
+            extra_args += [f"--browser-executable={browser}", "--chrome-mode=chrome-for-testing"]
 
         if not entry_point.exists():
             raise RuntimeError(f"Remotion entry point not found: {entry_point}")
 
         # Build the Remotion render command
-        cmd = [
-            "npx",
-            "remotion",
-            "render",
-            str(entry_point),
-            comp_id,
-            str(output_path),
-        ]
+        cmd = ["npx", "remotion", "render", str(entry_point), comp_id, str(output_path), *extra_args]
 
         # Run Remotion render
         result = subprocess.run(
@@ -650,15 +643,6 @@ export const fps = 30;
             },
             raw_fields=["completed_at = CURRENT_TIMESTAMP"],
         )
-
-        # Clean up temporary scenes JSON file
-        if is_storyboard:
-            scenes_json_file = RENDERER_DIR / "src" / "render_scenes.json"
-            if scenes_json_file.exists():
-                try:
-                    scenes_json_file.unlink()
-                except OSError:
-                    pass
 
         return {
             "status": "completed",

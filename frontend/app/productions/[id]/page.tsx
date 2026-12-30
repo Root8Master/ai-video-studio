@@ -1,5 +1,8 @@
 "use client";
 
+import { useParams, useSearchParams } from "next/navigation";
+import { Suspense } from "react";
+
 import { useEffect, useState, useCallback } from "react";
 import { projectApi } from "../../../sdk/projects";
 import { productionApi } from "../../../sdk/productions";
@@ -92,15 +95,11 @@ const STAGE_COLORS: Record<string, string> = {
   FAILED: "#ef4444",
 };
 
-export default function ProductionWorkspacePage({
-  params,
-  searchParams,
-}: {
-  params: { id: string };
-  searchParams: { projectId?: string };
-}) {
+function ProductionWorkspacePageContent() {
+  const params = useParams<{ id: string }>();
+  const searchParams = useSearchParams();
   const productionId = parseInt(params.id, 10);
-  const projectIdFromUrl = parseInt(searchParams.projectId || "", 10);
+  const projectIdFromUrl = parseInt(searchParams.get("projectId") || "", 10);
 
   const [projectId, setProjectId] = useState<number | null>(
     projectIdFromUrl || null
@@ -404,9 +403,17 @@ export default function ProductionWorkspacePage({
   );
 }
 
+export default function ProductionWorkspacePage() {
+  return (
+    <Suspense>
+      <ProductionWorkspacePageContent />
+    </Suspense>
+  );
+}
+
 // Tab route builders - each opens the corresponding page with project context
 const tabRoutes: Record<string, (projectId: number | null, productionId: number) => string> = {
-  overview: () => `/productions/${productionId}`,
+  overview: (_projectId: number | null, productionId: number) => `/productions/${productionId}`,
   brief: (projectId: number | null) => projectId ? `/brief?projectId=${projectId}` : "/brief",
   script: (projectId: number | null) => projectId ? `/scripts?projectId=${projectId}` : "/scripts",
   style: (projectId: number | null) => projectId ? `/style-bible?projectId=${projectId}` : "/style-bible",

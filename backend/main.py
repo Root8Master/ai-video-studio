@@ -173,10 +173,9 @@ app = FastAPI(title="AI Video Studio API", version=APP_VERSION)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-    ],
+    allow_origins=os.getenv(
+        "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
+    ).split(","),
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -1369,21 +1368,21 @@ def list_scripts_endpoint(
     )
 
 
-@app.get("/api/v1/scripts/{script_id}", response_model=ScriptVersionOut)
-def get_script_endpoint(script_id: int):
-    """Get a specific script version."""
-    rec = get_script_version(script_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Script version not found")
-    return rec
-
-
 @app.get("/api/v1/scripts/current", response_model=ScriptVersionOut)
 def get_current_script_endpoint(project_id: int = Query(...)):
     """Get the current script version for a project."""
     rec = get_current_script_version(project_id)
     if not rec:
         raise HTTPException(status_code=404, detail="No current script version found")
+    return rec
+
+
+@app.get("/api/v1/scripts/{script_id}", response_model=ScriptVersionOut)
+def get_script_endpoint(script_id: int):
+    """Get a specific script version."""
+    rec = get_script_version(script_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Script version not found")
     return rec
 
 
@@ -1467,15 +1466,6 @@ def list_style_bibles_endpoint(
     )
 
 
-@app.get("/api/v1/style-bibles/{bible_id}", response_model=StyleBibleVersionOut)
-def get_style_bible_endpoint(bible_id: int):
-    """Get a specific Style Bible version."""
-    rec = get_style_bible_version(bible_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Style Bible version not found")
-    return rec
-
-
 @app.get("/api/v1/style-bibles/current", response_model=StyleBibleVersionOut)
 def get_current_style_bible_endpoint(project_id: int = Query(...)):
     """Get the current Style Bible version for a project."""
@@ -1491,6 +1481,15 @@ def get_approved_style_bible_endpoint(project_id: int = Query(...)):
     rec = get_approved_style_bible(project_id)
     if not rec:
         raise HTTPException(status_code=404, detail="No approved Style Bible version found")
+    return rec
+
+
+@app.get("/api/v1/style-bibles/{bible_id}", response_model=StyleBibleVersionOut)
+def get_style_bible_endpoint(bible_id: int):
+    """Get a specific Style Bible version."""
+    rec = get_style_bible_version(bible_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Style Bible version not found")
     return rec
 
 
@@ -1577,15 +1576,6 @@ def list_characters_endpoint(
     )
 
 
-@app.get("/api/v1/characters/{character_id}", response_model=CharacterDefinitionOut)
-def get_character_endpoint(character_id: int):
-    """Get a specific character definition."""
-    rec = get_character_definition(character_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Character definition not found")
-    return rec
-
-
 @app.get("/api/v1/characters/current", response_model=CharacterDefinitionOut)
 def get_current_character_endpoint(
     project_id: int = Query(...),
@@ -1595,6 +1585,15 @@ def get_current_character_endpoint(
     rec = get_current_character(project_id, name)
     if not rec:
         raise HTTPException(status_code=404, detail="No current character definition found")
+    return rec
+
+
+@app.get("/api/v1/characters/{character_id}", response_model=CharacterDefinitionOut)
+def get_character_endpoint(character_id: int):
+    """Get a specific character definition."""
+    rec = get_character_definition(character_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Character definition not found")
     return rec
 
 
@@ -1672,15 +1671,6 @@ def list_storyboard_versions_endpoint(
     )
 
 
-@app.get("/api/v1/storyboard-versions/{sb_id}", response_model=StoryboardVersionOut)
-def get_storyboard_version_endpoint(sb_id: int):
-    """Get a specific storyboard version."""
-    rec = get_storyboard_version(sb_id)
-    if not rec:
-        raise HTTPException(status_code=404, detail="Storyboard version not found")
-    return rec
-
-
 @app.get("/api/v1/storyboard-versions/current", response_model=StoryboardVersionOut)
 def get_current_storyboard_version_endpoint(project_id: int = Query(...)):
     """Get the current storyboard version for a project."""
@@ -1696,6 +1686,15 @@ def get_approved_storyboard_version_endpoint(project_id: int = Query(...)):
     rec = get_approved_storyboard_version(project_id)
     if not rec:
         raise HTTPException(status_code=404, detail="No approved storyboard version found")
+    return rec
+
+
+@app.get("/api/v1/storyboard-versions/{sb_id}", response_model=StoryboardVersionOut)
+def get_storyboard_version_endpoint(sb_id: int):
+    """Get a specific storyboard version."""
+    rec = get_storyboard_version(sb_id)
+    if not rec:
+        raise HTTPException(status_code=404, detail="Storyboard version not found")
     return rec
 
 

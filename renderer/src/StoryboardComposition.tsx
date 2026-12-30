@@ -1,6 +1,6 @@
 import {
   Composition,
-  registerRoot,
+  staticFile,
   useCurrentFrame,
   useVideoConfig,
   Img,
@@ -19,11 +19,20 @@ const DEFAULT_HEIGHT = 1920;
 const TRANSITION_SECONDS = 0.5;
 
 type Scene = {
-  src: any;
+  src?: string;
   title: string;
   startSeconds: number;
   endSeconds: number;
 };
+
+type InputScene = {
+  title?: string;
+  on_screen_text?: string;
+  duration_seconds?: number;
+  image?: string;
+};
+
+type Props = { scenes?: InputScene[] };
 
 const SCENES: Scene[] = [
   { src: scene01, title: "The Discovery", startSeconds: 0, endSeconds: 5 },
@@ -34,17 +43,35 @@ const SCENES: Scene[] = [
   { src: scene06, title: "The Ending", startSeconds: 26, endSeconds: 30 },
 ];
 
-const TOTAL_FRAMES = 30 * DEFAULT_FPS; // 900 frames
+// Database scenes override the demo scenes above.
+const buildScenes = (input?: InputScene[]): Scene[] => {
+  if (!input?.length) return SCENES;
+  let t = 0;
+  return input.map((s) => {
+    const startSeconds = t;
+    t += s.duration_seconds && s.duration_seconds > 0 ? s.duration_seconds : 5;
+    return {
+      src: s.image ? staticFile(s.image) : undefined,
+      title: s.on_screen_text || s.title || "",
+      startSeconds,
+      endSeconds: t,
+    };
+  });
+};
+
+const totalFrames = (scenes: Scene[]) =>
+  Math.round(scenes[scenes.length - 1].endSeconds * DEFAULT_FPS);
 const TRANSITION_FRAMES = TRANSITION_SECONDS * DEFAULT_FPS; // 15 frames
 
 const SceneFrame = (props: {
-  src: any;
+  src?: string;
+  title: string;
   scale: number;
   opacity: number;
   width: number;
   height: number;
 }) => {
-  const { src, scale, opacity, width, height } = props;
+  const { src, title, scale, opacity, width, height } = props;
 
   return (
     <div
@@ -61,33 +88,43 @@ const SceneFrame = (props: {
         overflow: "hidden",
       }}
     >
-      <Img src={src} style={{ width, height, objectFit: "cover" }} />
+      {src ? (
+        <Img src={src} style={{ width, height, objectFit: "cover" }} />
+      ) : (
+        <div style={{ width, height, display: "flex", alignItems: "center", justifyContent: "center", color: "#fff", fontSize: 72, textAlign: "center" }}>
+          {title}
+        </div>
+      )}
     </div>
   );
 };
 
-export const StoryboardComposition = (): JSX.Element => {
+export const StoryboardComposition = () => {
   return (
     <Composition
       id="StoryboardComposition"
       component={SceneSequence}
-      durationInFrames={TOTAL_FRAMES}
+      durationInFrames={totalFrames(SCENES)}
+      defaultProps={{} as Props}
+      calculateMetadata={({ props }) => ({
+        durationInFrames: totalFrames(buildScenes((props as Props).scenes)),
+      })}
       fps={DEFAULT_FPS}
       width={DEFAULT_WIDTH}
       height={DEFAULT_HEIGHT}
-      backgroundColor="#000000"
     />
   );
 };
 
-const SceneSequence = (): JSX.Element => {
+const SceneSequence = (props: Props) => {
+  const scenes = buildScenes(props.scenes);
   const frame = useCurrentFrame();
   const fps = DEFAULT_FPS;
   const { width, height } = useVideoConfig();
 
   return (
     <div style={{ position: "relative", width, height }}>
-      {SCENES.map((scene, index) => {
+      {scenes.map((scene, index) => {
         const sceneStartFrame = scene.startSeconds * fps;
         const sceneEndFrame = scene.endSeconds * fps;
 
@@ -98,8 +135,8 @@ const SceneSequence = (): JSX.Element => {
           sceneStartFrame - (index > 0 ? fadeFrames : 0),
         );
         const activeEnd = Math.min(
-          TOTAL_FRAMES,
-          sceneEndFrame + (index < SCENES.length - 1 ? fadeFrames : 0),
+          totalFrames(scenes),
+          sceneEndFrame + (index < scenes.length - 1 ? fadeFrames : 0),
         );
 
         const isActive = frame >= activeStart && frame < activeEnd;
@@ -123,7 +160,7 @@ const SceneSequence = (): JSX.Element => {
         }
 
         // Fade out at end (not last scene)
-        if (index < SCENES.length - 1 && frame > sceneEndFrame) {
+        if (index < scenes.length - 1 && frame > sceneEndFrame) {
           opacity = 1.0 - (frame - sceneEndFrame) / fadeFrames;
         }
 
@@ -131,7 +168,8 @@ const SceneSequence = (): JSX.Element => {
 
         return (
           <SceneFrame
-            key={scene.title}
+            key={index}
+            title={scene.title}
             src={scene.src}
             scale={scale}
             opacity={safeOpacity}
@@ -144,4 +182,3 @@ const SceneSequence = (): JSX.Element => {
   );
 };
 
-registerRoot(StoryboardComposition);

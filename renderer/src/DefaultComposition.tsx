@@ -9,7 +9,7 @@ const HEIGHT = 1920;
 const DURATION_SECONDS = 10;
 const FPS = 30;
 
-export const DefaultComposition = (): JSX.Element => {
+export const DefaultComposition = () => {
   return (
     <Composition
       id="DefaultComposition"
@@ -18,12 +18,11 @@ export const DefaultComposition = (): JSX.Element => {
       fps={FPS}
       width={WIDTH}
       height={HEIGHT}
-      backgroundColor="#1a1a2e"
     />
   );
 };
 
-const Scene = (): JSX.Element => {
+const Scene = () => {
   const frame = useCurrentFrame();
   const seconds = frame / FPS;
   const progress = interpolate(frame, [0, DURATION_SECONDS * FPS], [0, 1]);

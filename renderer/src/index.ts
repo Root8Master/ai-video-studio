@@ -1,4 +1,4 @@
 import { registerRoot } from "remotion";
-import { DefaultComposition } from "./DefaultComposition";
+import { Root } from "./Root";
 
-registerRoot(DefaultComposition);
+registerRoot(Root);

@@ -230,7 +230,7 @@ export default function RendersPage() {
                       </button>
                       {r.output_path && (
                         <button
-                          onClick={() => window.open(`${API}/api/v1/renders/${r.id}`, "_blank")}
+                          onClick={() => window.open(`${API}/api/v1/renders/${r.id}/file`, "_blank")}
                           style={{
                             padding: "6px 12px",
                             background: "#2d4a2d",
