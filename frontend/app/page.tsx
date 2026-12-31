@@ -1,224 +1,175 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { projectApi } from "../sdk/projects";
-import { productionApi } from "../sdk/productions";
-import { storyBriefApi } from "../sdk/briefs";
-import { scriptApi } from "../sdk/scripts";
-import { styleBibleApi } from "../sdk/styleBibles";
-import { characterApi } from "../sdk/characters";
-import { renderApi } from "../sdk/renders";
-import type { Production, ProductionOut } from "../sdk/productions";
-import type { Render } from "../sdk/renders";
+import { useCallback, useEffect, useState } from "react";
+import { API, request } from "../sdk/apiBase";
 
-const api = {
-  projectApi,
-  productionApi,
-  storyBriefApi,
-  scriptApi,
-  styleBibleApi,
-  characterApi,
-  renderApi,
-};
+type Project = { id: number; name: string };
+type Asset = { id: number; original_filename: string; mime_type: string };
+type Version = { id: number; version: number; title: string; is_approved: number };
+type Render = { id: number; storyboard_version_id: number | null; output_filename: string; status: string; progress: number; error_message: string | null };
+type Scene = { title: string; duration: number; image: number | null };
 
-function getStageNames(value: unknown): string[] {
-  if (!value) return [];
+const emptyScene: Scene = { title: "", duration: 3, image: null };
+const fileUrl = (id: number) => `${API}/api/v1/media/${id}/file`;
+const post = <T,>(path: string, body: unknown) => request<T>(path, { method: "POST", body: JSON.stringify(body) });
 
-  try {
-    const parsed = typeof value === "string" ? JSON.parse(value) : value;
+export default function Studio() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [pid, setPid] = useState(0);
+  const [name, setName] = useState("");
+  const [assets, setAssets] = useState<Asset[]>([]);
+  const [versions, setVersions] = useState<Version[]>([]);
+  const [renders, setRenders] = useState<Render[]>([]);
+  const [scenes, setScenes] = useState<Scene[]>([emptyScene]);
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState("");
 
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return [];
-    }
-
-    return Object.keys(parsed as Record<string, unknown>);
-  } catch {
-    return [];
-  }
-}
-
-export default function DashboardPage() {
-  const [productions, setProductions] = useState<Production[]>([]);
-  const [renders, setRenders] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const loadData = async () => {
-    try {
-      setLoading(true);
-      const [prods, rends] = await Promise.all([
-        api.productionApi.list(),
-        api.renderApi.list(),
-      ]);
-      setProductions(prods);
-      setRenders(rends);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load data");
-    } finally {
-      setLoading(false);
-    }
+  const run = async (label: string, job: () => Promise<void>) => {
+    setBusy(label);
+    setNote("");
+    try { await job(); } catch (e) { setNote((e as Error).message); }
+    setBusy("");
   };
 
-  useEffect(() => {
-    loadData();
+  const loadProjects = useCallback(async () => {
+    const list = await request<Project[]>("/api/v1/projects");
+    setProjects(list);
+    setPid((p) => p || list[0]?.id || 0);
   }, []);
 
-  const statusColor = (status: string) => {
-    switch (status) {
-      case "CREATED": return "#91a4c7";
-      case "RESEARCHING": return "#f5a623";
-      case "STYLE_READY": return "#6b8cf2";
-      case "SCRIPT_READY": return "#a78bfa";
-      case "STORYBOARD_READY": return "#a5f3fc";
-      case "ASSETS_READY": return "#4ade80";
-      case "BUILDING": return "#fbbf24";
-      case "DRAFT_READY": return "#34d399";
-      case "FINAL_RENDERING": return "#f59e0b";
-      case "COMPLETED": return "#22c55e";
-      case "REVISING": return "#ef4444";
-      case "FAILED": return "#ef4444";
-      default: return "#64748b";
-    }
-  };
+  const refresh = useCallback(async () => {
+    if (!pid) return;
+    const [m, v, r] = await Promise.all([
+      request<{ assets: Asset[] }>(`/api/v1/media?project_id=${pid}&limit=100`),
+      request<Version[]>(`/api/v1/storyboard-versions?project_id=${pid}&limit=100`),
+      request<Render[]>("/api/v1/renders?limit=100"),
+    ]);
+    setAssets(m.assets);
+    setVersions(v);
+    const ids = new Set(v.map((x) => x.id));
+    setRenders(r.filter((x) => x.storyboard_version_id && ids.has(x.storyboard_version_id)));
+  }, [pid]);
 
-  const stageColor = (status: string) => {
-    switch (status) {
-      case "CREATED": return "#475569";
-      case "RESEARCHING": return "#c2410c";
-      case "STYLE_READY": return "#1d4ed8";
-      case "SCRIPT_READY": return "#6366f1";
-      case "STORYBOARD_READY": return "#0891b2";
-      case "ASSETS_READY": return "#22c55e";
-      case "BUILDING": return "#d97706";
-      case "DRAFT_READY": return "#10b981";
-      case "FINAL_RENDERING": return "#b45309";
-      case "COMPLETED": return "#15803d";
-      case "REVISING": return "#dc2626";
-      case "FAILED": return "#ef4444";
-      default: return "#64748b";
-    }
-  };
+  useEffect(() => { loadProjects().catch((e) => setNote(`Cannot reach API at ${API}: ${e.message}`)); }, [loadProjects]);
 
-  if (loading) {
-    return (
-      <div style={{display: "flex", alignItems: "center", justifyContent: "center", height: "400px", color: "#91a4c7"}}>
-        Loading...
-      </div>
-    );
-  }
+  // Poll so render status stays live.
+  useEffect(() => {
+    const tick = () => refresh().catch((e) => setNote(e.message));
+    tick();
+    const timer = setInterval(tick, 3000);
+    return () => clearInterval(timer);
+  }, [refresh]);
 
-  if (error) {
-    return (
-      <div style={{padding: 24, color: "#ff6b6b"}}>
-        <p>Error: {error}</p>
-      </div>
-    );
-  }
+  const createProject = () => run("Creating project", async () => {
+    const p = await post<Project>("/api/v1/projects", { name });
+    setName("");
+    await loadProjects();
+    setPid(p.id);
+  });
+
+  const upload = (files: FileList) => run("Uploading", async () => {
+    const form = new FormData();
+    Array.from(files).forEach((f) => form.append("files", f));
+    form.append("project_id", String(pid));
+    const res = await fetch(`${API}/api/v1/media/upload`, { method: "POST", body: form });
+    if (!res.ok) throw new Error(await res.text());
+    const results: { message?: string; filename: string }[] = await res.json();
+    setNote(results.filter((r) => r.message?.includes("duplicate")).map((r) => `${r.filename}: already uploaded (may belong to another project)`).join(". "));
+    await refresh();
+  });
+
+  const render = () => run("Starting render", async () => {
+    const v = await post<Version>("/api/v1/storyboard-versions", {
+      project_id: pid,
+      scenes: scenes.map((s, i) => ({ scene_id: i + 1, order: i + 1, title: s.title, duration_seconds: s.duration, background_ref: s.image })),
+    });
+    await post(`/api/v1/storyboard-versions/${v.id}/approve`, { gate: "storyboard" });
+    await post(`/api/v1/storyboard-versions/${v.id}/render`, { storyboard_version_id: v.id, composition_id: "StoryboardComposition", output_filename: `video-p${pid}-${Date.now()}.mp4` });
+    await refresh();
+  });
+
+  const edit = (i: number, change: Partial<Scene>) => setScenes(scenes.map((s, j) => (j === i ? { ...s, ...change } : s)));
+  const images = assets.filter((a) => a.mime_type.startsWith("image/"));
+  const valid = pid > 0 && scenes.every((s) => s.duration > 0 && (s.title.trim() || s.image));
 
   return (
-    <div style={{maxWidth: 1400, margin: "0 auto"}}>
-      <header style={{marginBottom: 24}}>
-        <h1 style={{fontSize: 28, margin: 0, color: "#f4f6fb", marginBottom: 4}}>Studio Dashboard</h1>
-        <p style={{color: "#91a4c7", margin: 0}}>Overview of your productions and recent renders</p>
-      </header>
+    <main>
+      <style>{`
+        body{margin:0;background:#10141c;color:#eef1f6;font:15px system-ui,sans-serif}
+        main{max-width:1100px;margin:auto;padding:16px}
+        section{margin-top:24px;border-top:1px solid #2b3445;padding-top:12px}
+        input,select,button{font:inherit;color:inherit;background:#1a2130;border:1px solid #3a465c;border-radius:6px;padding:7px 10px;max-width:100%}
+        button{cursor:pointer}button:disabled{opacity:.4;cursor:default}
+        .primary{background:#e8b04b;border-color:#e8b04b;color:#17120a}
+        a{color:#8ab8ff}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}
+        .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:12px}
+        .grid img,.grid video{width:100%;height:150px;object-fit:contain;background:#000}
+        .grid div{overflow-wrap:anywhere}
+      `}</style>
 
-      <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(240px, 1fr))", gap: 16, marginBottom: 24}}>
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 16}}>
-          <div style={{fontSize: 11, color: "#91a4c7", textTransform: "uppercase", letterSpacing: "0.05em"}}>Total Productions</div>
-          <div style={{fontSize: 32, fontWeight: 700, color: "#f4f6fb", marginTop: 8}}>{productions.length}</div>
-        </div>
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 16}}>
-          <div style={{fontSize: 11, color: "#91a4c7", textTransform: "uppercase", letterSpacing: "0.05em"}}>Completed</div>
-          <div style={{fontSize: 32, fontWeight: 700, color: "#22c55e", marginTop: 8}}>
-            {productions.filter(p => p.status === "COMPLETED").length}
-          </div>
-        </div>
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 16}}>
-          <div style={{fontSize: 11, color: "#91a4c7", textTransform: "uppercase", letterSpacing: "0.05em"}}>In Progress</div>
-          <div style={{fontSize: 32, fontWeight: 700, color: "#f5a623", marginTop: 8}}>
-            {productions.filter(p => !["COMPLETED", "FAILED"].includes(p.status)).length}
-          </div>
-        </div>
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 16}}>
-          <div style={{fontSize: 11, color: "#91a4c7", textTransform: "uppercase", letterSpacing: "0.05em"}}>Recent Renders</div>
-          <div style={{fontSize: 32, fontWeight: 700, color: "#a5f3fc", marginTop: 8}}>{renders.length}</div>
-        </div>
+      <h1>Video Studio</h1>
+      <div className="row">
+        <select aria-label="Project" value={pid} onChange={(e) => { setPid(Number(e.target.value)); setScenes([emptyScene]); }}>
+          {!projects.length && <option value={0}>No project yet</option>}
+          {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        </select>
+        <input aria-label="New project name" placeholder="New project name" value={name} onChange={(e) => setName(e.target.value)} />
+        <button onClick={createProject} disabled={!name.trim()}>Create project</button>
       </div>
+      <p role="status">{busy ? `${busy}…` : note}</p>
 
-      <div style={{display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(400px, 1fr))", gap: 20}}>
-        {/* Recent Productions */}
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 20, gridColumn: "span 2"}}>
-          <div style={{display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16}}>
-            <h2 style={{margin: 0, fontSize: 18, color: "#f4f6fb"}}>Recent Productions</h2>
-            <button
-              onClick={() => {}}
-              style={{padding: "6px 12px", background: "#26334d", border: "1px solid #34435f", borderRadius: 6, color: "#91a4c7", cursor: "pointer", fontSize: 12}}
-            >
-              View All
-            </button>
-          </div>
-          {productions.length === 0 ? (
-            <div style={{color: "#91a4c7", padding: 24, textAlign: "center"}}>No productions yet. Create one to get started.</div>
-          ) : (
-            <div style={{display: "flex", flexDirection: "column", gap: 12}}>
-              {productions.slice(0, 6).map((p) => (
-                <div key={p.id} style={{background: "#111a2d", border: "1px solid #26334d", borderRadius: 8, padding: 14}}>
-                  <div style={{display: "flex", justifyContent: "space-between", alignItems: "start", marginBottom: 8}}>
-                    <div style={{fontWeight: 600, color: "#f4f6fb", fontSize: 14}}>{p.title}</div>
-                    <div style={{fontSize: 11, color: statusColor(p.status), fontWeight: 600}}>{p.status}</div>
-                  </div>
-                  <div style={{fontSize: 12, color: "#91a4c7", marginBottom: 8}}>{p.description || "No description"}</div>
-                  <div style={{display: "flex", gap: 8, marginBottom: 8}}>
-                    {getStageNames(p.stage_versions).length > 0 && (
-                      <div style={{fontSize: 10, color: "#8a94a6"}}>
-                        {getStageNames(p.stage_versions).map((stage) => (
-                          <span
-                            key={stage}
-                            style={{
-                              fontSize: 10,
-                              color: stageColor(stage),
-                              fontWeight: 500,
-                              marginRight: 6,
-                            }}
-                          >
-                            {stage.charAt(0).toUpperCase() + stage.slice(1).toLowerCase()}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                  <div style={{fontSize: 11, color: "#91a4c7"}}>{new Date(p.created_at).toLocaleDateString()}</div>
-                </div>
-              ))}
+      <section>
+        <h2>1. Files</h2>
+        <input type="file" multiple aria-label="Upload files" disabled={!pid} onChange={(e) => { if (e.target.files?.length) upload(e.target.files); e.target.value = ""; }} />
+        <div className="grid">
+          {assets.map((a) => (
+            <div key={a.id}>
+              {a.mime_type.startsWith("image/") && <img src={fileUrl(a.id)} alt={a.original_filename} />}
+              {a.mime_type.startsWith("video/") && <video src={fileUrl(a.id)} controls />}
+              <p>{a.original_filename}<br /><a href={`${fileUrl(a.id)}`}>Download</a></p>
             </div>
-          )}
+          ))}
         </div>
+      </section>
 
-        {/* Recent Renders */}
-        <div style={{background: "#1f2a36", border: "1px solid #26334d", borderRadius: 12, padding: 20, gridColumn: "span 1"}}>
-          <div style={{display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16}}>
-            <h2 style={{margin: 0, fontSize: 18, color: "#f4f6fb"}}>Recent Renders</h2>
+      <section>
+        <h2>2. Scenes</h2>
+        {scenes.map((s, i) => (
+          <div className="row" key={i}>
+            <span>{i + 1}.</span>
+            <input aria-label="Scene text" placeholder="Scene text" value={s.title} onChange={(e) => edit(i, { title: e.target.value })} />
+            <select aria-label="Scene image" value={s.image ?? ""} onChange={(e) => edit(i, { image: Number(e.target.value) || null })}>
+              <option value="">No image (text card)</option>
+              {images.map((a) => <option key={a.id} value={a.id}>{a.original_filename}</option>)}
+            </select>
+            <input aria-label="Seconds" type="number" min={1} style={{ width: 80 }} value={s.duration} onChange={(e) => edit(i, { duration: Number(e.target.value) })} /> sec
+            <button onClick={() => setScenes(scenes.filter((_, j) => j !== i))} disabled={scenes.length === 1}>Remove</button>
           </div>
-          {renders.length === 0 ? (
-            <div style={{color: "#91a4c7", padding: 24, textAlign: "center"}}>No renders yet.</div>
-          ) : (
-            <div style={{display: "flex", flexDirection: "column", gap: 10}}>
-              {renders.slice(0, 5).map((r) => (
-                <div key={r.id} style={{background: "#111a2d", border: "1px solid #26334d", borderRadius: 8, padding: 12}}>
-                  <div style={{display: "flex", justifyContent: "space-between", alignItems: "start", marginBottom: 6}}>
-                    <div style={{fontWeight: 600, color: "#f4f6fb", fontSize: 13}}>{r.output_filename}</div>
-                    <div style={{fontSize: 11, color: statusColor(r.status), fontWeight: 600}}>{r.status}</div>
-                  </div>
-                  <div style={{fontSize: 11, color: "#91a4c7", marginBottom: 6}}>
-                    {r.duration_seconds != null ? `${r.duration_seconds.toFixed(1)}s` : "—"} •
-                    {r.width ? `${r.width}x${r.height}` : "—"} • {r.fps ? `${r.fps}fps` : "—"} • {r.codec || "—"}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
+        ))}
+        <div className="row">
+          <button onClick={() => setScenes([...scenes, emptyScene])}>Add scene</button>
+          <button className="primary" onClick={render} disabled={!valid || !!busy}>Render video</button>
         </div>
-      </div>
-    </div>
+      </section>
+
+      <section>
+        <h2>3. Videos</h2>
+        {!renders.length && <p>No videos yet. Add scenes and render.</p>}
+        <div className="grid">
+          {renders.map((r) => (
+            <div key={r.id}>
+              {r.status === "completed" && <video src={`${API}/api/v1/renders/${r.id}/file`} controls />}
+              <p>
+                Version {versions.find((v) => v.id === r.storyboard_version_id)?.version}: {r.status}
+                {r.status !== "completed" && r.status !== "failed" && <> <progress max={100} value={r.progress} /></>}
+                <br />
+                {r.status === "completed" && <a href={`${API}/api/v1/renders/${r.id}/file`}>Download</a>}
+                {r.error_message && <span>{r.error_message.slice(-300)}</span>}
+              </p>
+            </div>
+          ))}
+        </div>
+      </section>
+    </main>
   );
 }
